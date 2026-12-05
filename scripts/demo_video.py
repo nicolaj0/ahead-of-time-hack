@@ -21,6 +21,7 @@ from matplotlib.patches import FancyBboxPatch, Rectangle  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from hack import data  # noqa: E402
+from soc import campaigns  # noqa: E402
 
 W, H, DPI = 1920, 1080, 100
 BG, PANEL, FG, MUTED, GRID = "#0d1117", "#161b22", "#e6edf3", "#8b949e", "#30363d"
@@ -90,6 +91,10 @@ def load(c, network=None, origin=None, run_id=None):
                          n=d["ex_network"], a=(o - pd.Timedelta(hours=5)).to_pydatetime(),
                          b=(o + pd.Timedelta(hours=1)).to_pydatetime())[0]
     d["ex_accepted"] = q("SELECT accepted FROM ssh_networks WHERE network = %(n)s", n=d["ex_network"])[0][0]
+    # backtest counted per campaign (overlapping at-risk windows merged into episodes), see soc/campaigns.py
+    _, _, total, windows, per_rule = campaigns.run(run, c)
+    d["camp"] = dict(total=total, windows=windows, median=per_rule["median (act)"], q90=per_rule["q90 (watch)"],
+                     pers=per_rule["persistence"])
     risk = c.query_df("SELECT * FROM ssh_risk")
     risk["origin"] = pd.to_datetime(risk["origin"]).dt.tz_localize(None)
     d["risk"] = risk
@@ -269,44 +274,70 @@ def s_replay(fig, t, dur, d):
              size=24, color=FG, alpha=fade(t, 1.0 + sweep + 0.3))
 
 
+def fewer_alarms(a, b):
+    """Share of false-alarm episodes avoided by rule a compared with rule b."""
+    return 1 - a["false_alarms"] / b["false_alarms"] if b["false_alarms"] else 0
+
+
 def s_score(fig, t, dur, d):
-    b = d["bt"]
-    rows = [("Timestral median  (act)", b["caught_median"], b["false_alarms_median"], True),
-            ("Timestral q90  (watch)", b["caught_q90"], b["false_alarms_q90"], False),
-            ("Persistence: last hour × 6  (baseline)", b["caught_persistence"], b["false_alarms_persistence"], False)]
-    fewer = 1 - b["false_alarms_median"] / b["false_alarms_persistence"] if b["false_alarms_persistence"] else 0
-    title(fig, t, "Backtest scoreboard",
-          f"{b['at_risk']} at-risk windows · {b['networks']} networks × {b['origins']} hourly origins · "
+    b, k = d["bt"], d["camp"]
+    n = k["total"]
+    rows = [("Timestral median  (act)", k["median"], True),
+            ("Timestral q90  (watch)", k["q90"], False),
+            ("Persistence: last hour × 6  (baseline)", k["pers"], False)]
+    fewer = fewer_alarms(k["median"], k["pers"])
+    title(fig, t, "Backtest scoreboard, per campaign",
+          f"{n} escalating campaigns · {b['networks']} networks × {b['origins']} hourly origins · "
           f"held-out last {b['held_out_hours'] // 24} days · threshold {b['threshold']:.0f} attempts in "
           f"{b['horizon']} h")
-    vmax = max(max(r[1], r[2]) for r in rows) * 1.32
-    ax = fig.add_axes([0.36, 0.22, 0.58, 0.56])
-    ax.set_facecolor(BG)
-    for s in ax.spines.values():
-        s.set_visible(False)
-    ax.set_xticks([])
-    ax.set_yticks([])
-    ax.set_xlim(0, vmax)
-    ax.set_ylim(-0.5, len(rows) - 0.5)
-    ax.invert_yaxis()
-    for i, (name, caught, fa, hl) in enumerate(rows):
+    top, hgt = 0.24, 0.50
+    fa_max = max(r[1]["false_alarms"] for r in rows) * 1.45
+    a_head = fade(t, 0.5)
+    text(fig, 0.33, top + hgt + 0.035, f"Campaigns caught (of {n})", size=22, color=GREEN, alpha=a_head)
+    text(fig, 0.65, top + hgt + 0.035, "False-alarm episodes (on-call pages)", size=22, color=RED, alpha=a_head)
+    ax_c = fig.add_axes([0.33, top, 0.27, hgt])
+    ax_f = fig.add_axes([0.65, top, 0.31, hgt])
+    for ax, xmax in ((ax_c, n * 1.75), (ax_f, fa_max)):
+        ax.set_facecolor(BG)
+        for sp in ax.spines.values():
+            sp.set_visible(False)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.set_xlim(0, xmax)
+        ax.set_ylim(-0.5, len(rows) - 0.5)
+        ax.invert_yaxis()
+    for i, (name, r, hl) in enumerate(rows):
         g = ease((t - 0.8 - i * 0.5) / 2.2)
-        ax.barh(i - 0.18, caught * g, height=0.32, color=GREEN)
-        ax.barh(i + 0.18, fa * g, height=0.32, color=RED)
+        # full track of n campaigns: the grey remainder is the campaigns this rule missed
+        ax_c.barh(i, n, height=0.46, color=PANEL, edgecolor=GRID, alpha=min(1, g * 3))
+        ax_c.barh(i, r["caught"] * g, height=0.46, color=GREEN)
+        ax_f.barh(i, r["false_alarms"] * g, height=0.46, color=RED)
         if g > 0:
-            ax.text(caught * g + vmax * 0.01, i - 0.18, f"{int(round(caught * g))} caught", va="center",
-                    fontsize=20, color=FG)
-            ax.text(fa * g + vmax * 0.01, i + 0.18, f"{int(round(fa * g))} false alarms", va="center",
-                    fontsize=20, color=FG)
-        y = 0.78 - (i + 0.5) * 0.56 / len(rows)
-        text(fig, 0.34, y, name, size=22, ha="right", weight="bold" if hl else "normal",
+            ax_c.text(n + n * 0.04, i - 0.08, f"{int(round(r['caught'] * g))} / {n}", va="center",
+                      fontsize=24, color=FG, weight="bold" if hl else "normal")
+            ax_c.text(n + n * 0.04, i + 0.24, f"{r['on_time']} at first hour", va="center", fontsize=15,
+                      color=MUTED, alpha=g)
+            ax_f.text(r["false_alarms"] * g + fa_max * 0.015, i, f"{int(round(r['false_alarms'] * g))}",
+                      va="center", fontsize=24, color=FG, weight="bold" if hl else "normal")
+        y = top + hgt - (i + 0.5) * hgt / len(rows)
+        text(fig, 0.31, y, name, size=22, ha="right", weight="bold" if hl else "normal",
              color=FG if hl else MUTED, alpha=fade(t, 0.5 + i * 0.5))
     a = fade(t, 5.0, 0.8)
-    text(fig, 0.5, 0.11, f"Nearly the same catches, {fewer:.0%} fewer false alarms",
+    text(fig, 0.5, 0.135, f"Nearly the same campaigns caught, {fewer:.0%} fewer false alarms",
          size=40, weight="bold", ha="center", color=ORANGE, alpha=a)
-    text(fig, 0.5, 0.05, f"Timestral median {b['caught_median']} caught / {b['false_alarms_median']} false alarms  vs  "
-         f"persistence {b['caught_persistence']} / {b['false_alarms_persistence']}",
-         size=20, ha="center", color=MUTED, alpha=fade(t, 6.0))
+    missed = k["pers"]["caught"] - k["median"]["caught"]
+    if missed > 0:
+        cost = (f"act misses {missed} more campaign{'s' if missed > 1 else ''} than persistence "
+                f"({k['median']['caught']} vs {k['pers']['caught']} of {n})")
+    else:
+        cost = f"act catches {k['median']['caught']} of {n}, persistence {k['pers']['caught']}"
+    early = "as early as" if k["q90"]["on_time"] >= k["pers"]["on_time"] else "nearly as early as"
+    watch = (f"watch: {early} persistence ({k['q90']['on_time']} vs {k['pers']['on_time']} at first hour), "
+             f"{fewer_alarms(k['q90'], k['pers']):.0%} fewer false alarms")
+    text(fig, 0.5, 0.075, f"{cost}  ·  {watch}", size=20, ha="center", color=FG, alpha=fade(t, 6.0))
+    text(fig, 0.5, 0.03, f"Counted per campaign: the {k['windows']} overlapping at-risk 6 h windows merge into "
+         f"{n} campaigns; consecutive false alarms count as one page.", size=16, ha="center", color=MUTED,
+         alpha=fade(t, 6.5))
 
 
 def risk_rows(d, n=10):
@@ -400,11 +431,11 @@ def s_agent(fig, t, dur, d):
 
 
 def s_close(fig, t, dur, d):
-    b = d["bt"]
-    fewer = 1 - b["false_alarms_median"] / b["false_alarms_persistence"] if b["false_alarms_persistence"] else 0
+    k = d["camp"]
+    fewer = fewer_alarms(k["median"], k["pers"])
     text(fig, 0.5, 0.62, "Forecast the escalation. Propose a response. A human decides.", size=40, weight="bold",
          ha="center", alpha=fade(t, 0.3))
-    text(fig, 0.5, 0.50, f"{b['caught_median']} of {b['at_risk']} escalations flagged 6 h ahead, "
+    text(fig, 0.5, 0.50, f"{k['median']['caught']} of {k['total']} campaigns flagged, "
          f"{fewer:.0%} fewer false alarms than persistence", size=28, color=ORANGE, ha="center", alpha=fade(t, 1.2))
     text(fig, 0.5, 0.34, "Real SSH logs (Loghub)  ·  ClickHouse  ·  Mistral Timestral  ·  Mistral agents  ·  Langfuse",
          size=22, color=MUTED, ha="center", alpha=fade(t, 2.0))
@@ -468,10 +499,10 @@ def main():
     ap.add_argument("--preview", default=None, help="comma-separated times in seconds: write PNG stills instead")
     a = ap.parse_args()
     d = load(data.client(), a.network, a.origin, a.run)
-    b = d["bt"]
-    print(f"run {b['run_id']} | at-risk {b['at_risk']} | median {b['caught_median']}/{b['false_alarms_median']} | "
-          f"q90 {b['caught_q90']}/{b['false_alarms_q90']} | persistence {b['caught_persistence']}/"
-          f"{b['false_alarms_persistence']}")
+    b, k = d["bt"], d["camp"]
+    print(f"run {b['run_id']} | {k['windows']} at-risk windows = {k['total']} campaigns | "
+          + " | ".join(f"{r} {k[r]['caught']}/{k['total']} caught, {k[r]['on_time']} first hour, "
+                       f"{k[r]['false_alarms']} false-alarm episodes" for r in ("median", "q90", "pers")))
     print(f"example: {d['ex_network']} at {d['ex_origin']} | risk levels: {d['risk'].level.value_counts().to_dict()}")
     out = pathlib.Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
