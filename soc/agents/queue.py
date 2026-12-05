@@ -4,6 +4,8 @@ import os
 import pathlib
 import time
 
+import pandas as pd
+
 DIR = pathlib.Path(os.getenv("SOC_QUEUE_DIR") or pathlib.Path(__file__).resolve().parents[2] / "data" / "soc")
 
 
@@ -76,6 +78,28 @@ def pending():
     return [i for i in incidents() if i["id"] not in done]
 
 
+DECISIONS_TABLE = """CREATE TABLE IF NOT EXISTS soc_decisions (
+    decided DateTime DEFAULT now(), incident_id String, run_id String, network String, origin DateTime,
+    priority LowCardinality(String), level LowCardinality(String), proposed LowCardinality(String),
+    action LowCardinality(String), approved UInt8, comment String, trace_id String, tokens UInt32
+) ENGINE = MergeTree ORDER BY decided"""
+
+
+def store_decision(incident, approved, comment=""):
+    """The analyst's decision in ClickHouse, in our own table (A and B's tables are never written)."""
+    from hack import data
+
+    c = data.client()
+    c.command(DECISIONS_TABLE)
+    usage = incident["usage"]
+    c.insert("soc_decisions", [[incident["id"], incident["run_id"], incident["net"], pd.Timestamp(incident["t"]),
+                                incident["priority"], incident["level"], incident["proposed"], incident["action"],
+                                int(approved), comment, incident["trace_id"] or "",
+                                usage["input_tokens"] + usage["output_tokens"]]],
+             column_names=["incident_id", "run_id", "network", "origin", "priority", "level", "proposed", "action",
+                           "approved", "comment", "trace_id", "tokens"])
+
+
 def case_file(net, before, last=3):
     """What happened before on this network, one line per incident, with the analyst's decision. Bounded."""
     done, lines = decisions(), []
@@ -104,5 +128,6 @@ def decisions():
     return _read("decisions.json", {})
 
 
-def decide(incident_id, approved, logged, comment=""):
-    _write("decisions.json", {**decisions(), incident_id: {"approved": approved, "logged": logged, "comment": comment}})
+def decide(incident_id, approved, logged, comment="", store_error=None):
+    _write("decisions.json", {**decisions(), incident_id: {"approved": approved, "logged": logged, "comment": comment,
+                                                           "store_error": store_error}})

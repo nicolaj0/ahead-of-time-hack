@@ -37,12 +37,13 @@ def running():
     return not any(e["kind"] == "run_finished" and e["at"] > run["at"] for e in queue.events())
 
 
-def start(fixture, hours, pace, max_incidents):
+def start(fixture, hours, pace, max_incidents, start_at=None):
     if running():
         return
     run_id = f"replay-{uuid.uuid4().hex[:8]}"
-    cmd = [sys.executable, "-u", "-m", "soc.agents.run", "--run-id", run_id, "--ticks", str(hours),
-           "--sleep", str(pace), "--max-incidents", str(max_incidents), "--loop"] + (["--fixture"] if fixture else [])
+    cmd = [sys.executable, "-u", "-m", "soc.agents.run", "--run-id", run_id, "--hours", str(hours),
+           "--sleep", str(pace), "--max-incidents", str(max_incidents), "--loop"]
+    cmd += (["--fixture"] if fixture else []) + (["--from", start_at] if start_at else [])
     queue.DIR.mkdir(parents=True, exist_ok=True)
     with open(queue.DIR / "run.log", "w", encoding="utf-8") as log:
         proc = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)

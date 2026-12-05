@@ -33,7 +33,7 @@ def _message(saved):
     return AssistantMessage.model_validate(saved)
 
 
-@observe(as_type="generation", name="mistral")
+@observe(as_type="generation", name="mistral", capture_input=False)
 def chat(messages, tools=None, tool_choice=None, json_mode=True, usage=None, max_tokens=None):
     """One Mistral call, traced with tokens and cost. Returns the message; `usage` (a list) collects the figures.
     Identical requests are answered from a disk cache and cost nothing (SOC_CACHE=0 turns it off)."""
@@ -52,6 +52,11 @@ def chat(messages, tools=None, tool_choice=None, json_mode=True, usage=None, max
     effort = os.getenv("MISTRAL_REASONING_EFFORT") or ("low" if "large-4" in model else None)
     if effort:  # reasoning tokens are most of the bill
         kwargs["reasoning_effort"] = effort
+    try:  # the trace shows the messages and settings as sent, not Python call arguments
+        get_client().update_current_generation(input=messages, model=model, model_parameters={
+            k: kwargs[k] for k in ("temperature", "max_tokens", "reasoning_effort") if k in kwargs})
+    except Exception:
+        pass
     cached = _cache_path(kwargs)
     saved = json.loads(cached.read_text(encoding="utf-8")) if cached and cached.exists() else None
     if saved and saved.get("cut_off"):  # this exact request hit its cap before: don't pay for it again

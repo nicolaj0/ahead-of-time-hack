@@ -5,6 +5,7 @@ import tempfile
 import time
 
 os.environ.setdefault("MISTRAL_MOCK", "1")
+os.environ.update(LANGFUSE_TRACING_ENABLED="false", LANGFUSE_PUBLIC_KEY="", LANGFUSE_SECRET_KEY="")  # send nothing
 os.environ["SOC_QUEUE_DIR"] = tempfile.mkdtemp()  # never touch the real queue
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
@@ -22,6 +23,7 @@ def button(at, label):
 # SOC console: start the service on synthetic data, wait for one pass, approve an incident, stop it
 at = AppTest.from_file(APP, default_timeout=300).run()
 assert not at.exception, at.exception
+at.sidebar.radio[0].set_value("fixture (synthetic)")
 at.sidebar.slider[0].set_value(3)  # a short pass
 at.sidebar.slider[1].set_value(0)  # no pause between hours
 button(at, "Start").click().run()

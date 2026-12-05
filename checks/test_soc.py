@@ -45,7 +45,7 @@ def service(*args, spent=None):
         p.wait()
     events = [json.loads(line) for line in (d / "events.jsonl").read_text().splitlines()]
     incidents = json.loads((d / "queue.json").read_text()) if (d / "queue.json").exists() else []
-    return incidents, [h for e in events if e["kind"] == "holds" for h in e["items"]]
+    return incidents, [h for e in events if e["kind"] == "holds" for h in e["items"]], events
 
 
 class FakeMistral:
@@ -72,27 +72,37 @@ mistral_sdk.Mistral = FakeMistral
 
 
 def incident(src, t, net=sources.Fixture.WITH_LOGINS):
-    fc = pd.DataFrame({"q10": 1.0, "median": 80.0, "q90": 120.0}, index=pd.date_range(t, periods=7, freq="h")[1:])
-    return pipeline.run_incident(src, net, t, src._series[net].loc[:t], fc, priority="P1",
-                                 case_file=queue.case_file(net, t.isoformat()))
+    candidate = next(c for c in src.candidates(t) if c["net"] == net)
+    return pipeline.run_incident(src, {**candidate, "priority": "P1"}, t, case_file=queue.case_file(net, t.isoformat()))
 
 
 def sizes(calls):
     return [len(json.dumps(c["messages"])) // 4 for c in calls]
 
 
-# Possible compromises are analysed even with one forecast per hour and only the reserved tokens left
-incidents, holds = service("--ticks", "3", "--max-forecasts", "1", "--token-budget", "30000", spent=25000)
+# Possible compromises are analysed even with only the reserved tokens left; the rest is listed, not hidden
+incidents, holds, events = service("--hours", "3", "--token-budget", "30000", spent=25000)
 assert {i["net"] for i in incidents} == {sources.Fixture.WITH_LOGINS, sources.Fixture.LOW_AND_SLOW}, incidents
-assert all(i["priority"] == "P1" and i["action"] != "block" for i in incidents)
+assert all(i["priority"] == "P1" and i["action"] == "rate_limit" for i in incidents)
 assert all(i["summary"].startswith("CHECK THIS LOGIN FIRST") for i in incidents)
+assert not next(i for i in incidents if i["net"] == sources.Fixture.LOW_AND_SLOW)["forecast"]  # no series, still seen
 assert any(h["net"] == sources.Fixture.ESCALATING and h["reason"] == "token budget reached" for h in holds)
+done = next(e for e in events if e["kind"] == "pass_finished")
+assert done["caught"] > 0 and done["false_alarms"] == 0, done
 print("priorities and reserve: ok")
 
 # With no tokens left nothing is analysed, and the analyst is told
-incidents, holds = service("--ticks", "2", "--token-budget", "30000", spent=30000)
+incidents, holds, _ = service("--hours", "2", "--token-budget", "30000", spent=30000)
 assert not incidents and any(h["priority"] == "P1" and h["reason"] == "token budget reached" for h in holds)
 print("exhausted budget is visible: ok")
+
+# Alert levels are B's rule; guardrails hold whatever the models say
+assert [sources.level_of(m, q, 100) for m, q in ((100, 300), (99, 100), (10, 99))] == ["act", "watch", "ok"]
+assert pipeline.guard("block", None, {"accepted_logins": 2}, "P2")[0] == "rate_limit"
+assert pipeline.guard("rate_limit", "monitor", {"accepted_logins": 1}, "P1")[0] == "rate_limit"
+assert pipeline.guard("rate_limit", "block", {"accepted_logins": 0}, "P2")[0] == "rate_limit"  # never escalates
+assert pipeline.guard("block", "monitor", {"accepted_logins": 0}, "P2")[0] == "monitor"
+print("levels and guardrails: ok")
 
 # Context budget: trims only what is not evidence, and refuses to hide evidence
 big = {"activity": {"accepted_logins": 3, "users": [f"u{i}" for i in range(1000)], "banner": "x\x00" * 5000}}
@@ -106,20 +116,19 @@ except context.ContextOverflow:
     pass
 print("context budget: ok")
 
-# The data read is bounded by the window, whatever the size of the log
+# What the analyst and the agents get for one network is bounded, whatever the size of the log
 large = sources.Fixture(days=60, extra=2000)
-series = large.series(large.end(), 504 + 168, 192)
-assert len(series) == 2004 and max(map(len, series.values())) == 672
+assert len(large.history(sources.Fixture.ESCALATING, large.ticks()[0])) == sources.HISTORY_HOURS
 print("bounded read: ok")
 
 # The analyst's earlier decision reaches the next prompt for the same network
 small = sources.Fixture()
-t = small.end() - pd.Timedelta(hours=167)
+t = small.ticks()[0]
 first = incident(small, t)
 queue.add({**first, "id": "a"})
 queue.decide("a", False, True, "shared university network")
 n = len(FakeMistral.sent)
-incident(small, t + pd.Timedelta(hours=7))
+incident(small, t + pd.Timedelta(hours=1))
 prompts = json.dumps(FakeMistral.sent[n:])
 assert "shared university network" in prompts and "analyst: rejected" in prompts
 print("case file: ok")
@@ -130,7 +139,7 @@ n = len(FakeMistral.sent)
 incident(small, t)
 a = sizes(FakeMistral.sent[n:])
 n = len(FakeMistral.sent)
-incident(large, large.end() - pd.Timedelta(hours=167))
+incident(large, large.ticks()[0])
 b = sizes(FakeMistral.sent[n:])
 assert len(a) == 4 and all(abs(x - y) < 60 for x, y in zip(a, b)), (a, b)
 assert all(c["max_tokens"] == 6000 and c["reasoning_effort"] == "low" for c in FakeMistral.sent)
