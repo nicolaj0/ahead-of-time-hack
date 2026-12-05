@@ -63,7 +63,8 @@ class FakeMistral:
             message = {"role": "assistant", "content": "", "tool_calls": calls}
         else:
             message = {"role": "assistant", "content": json.dumps(
-                {"action": "rate_limit", "justification": "j", "note": "n", "title": "t", "summary": "s"})}
+                {"action": "rate_limit", "reasons": ["r " * 200] * 5, "note": "n " * 200, "headline": "h " * 200,
+                 "risk": "k " * 200})}
         choice = types.SimpleNamespace(message=AssistantMessage.model_validate(message), finish_reason=FakeMistral.finish)
         return types.SimpleNamespace(usage=types.SimpleNamespace(prompt_tokens=10, completion_tokens=5), choices=[choice])
 
@@ -84,7 +85,7 @@ def sizes(calls):
 incidents, holds, events = service("--hours", "3", "--token-budget", "30000", spent=25000)
 assert {i["net"] for i in incidents} == {sources.Fixture.WITH_LOGINS, sources.Fixture.LOW_AND_SLOW}, incidents
 assert all(i["priority"] == "P1" and i["action"] == "rate_limit" for i in incidents)
-assert all(i["summary"].startswith("CHECK THIS LOGIN FIRST") for i in incidents)
+assert all(i["alert"].startswith("CHECK THIS LOGIN FIRST") for i in incidents)
 assert not next(i for i in incidents if i["net"] == sources.Fixture.LOW_AND_SLOW)["forecast"]  # no series, still seen
 assert any(h["net"] == sources.Fixture.ESCALATING and h["reason"] == "token budget reached" for h in holds)
 done = next(e for e in events if e["kind"] == "pass_finished")
@@ -120,6 +121,12 @@ print("context budget: ok")
 large = sources.Fixture(days=60, extra=2000)
 assert len(large.history(sources.Fixture.ESCALATING, large.ticks()[0])) == sources.HISTORY_HOURS
 print("bounded read: ok")
+
+# Whatever the model writes, what reaches the screen is short
+long = incident(sources.Fixture(), sources.Fixture().ticks()[0])
+assert len(long["reasons"]) == 3 and max(map(len, long["reasons"])) <= 90
+assert len(long["critic_note"]) <= 120 and len(long["headline"]) <= 80 and len(long["risk"]) <= 120
+print("short ticket: ok")
 
 # The analyst's earlier decision reaches the next prompt for the same network
 small = sources.Fixture()
