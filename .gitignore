@@ -3,3 +3,5 @@
 __pycache__/
 data/raw/
 *.pyc
+data/soc/
+data/llm_cache/

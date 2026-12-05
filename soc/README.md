@@ -52,3 +52,52 @@ the next 6 h total at least 100 failed attempts: 207 windows.
 The `act` rule catches nearly as many windows as persistence with 85% fewer false alarms: that is the claim.
 Point accuracy is a tie (hourly MAE 5.10 vs 4.83 for persistence: bursty counts favour persistence), so we do
 not claim better MAE. Timestral-209M and a log scale were tried and did not help.
+
+## Agents (C) and observability (D)
+
+```bash
+python -m soc.agents.run --from "2018-01-03 03:00" --hours 4   # one pass over 4 forecast origins
+python -m soc.serve                                            # console on :8501 + the harness as a service
+streamlit run app.py                                           # console only; start and stop the harness from it
+python checks/test_soc.py                                      # offline test: synthetic data, no keys, no tokens
+```
+
+The console works on ClickHouse. For tests only: `--fixture` (or `SOC_FIXTURE=1` for the console) uses synthetic
+data, shown as such, and `MISTRAL_MOCK=1` replaces the agents with fixed rules.
+
+Tabs: **Triage** (queue and the selected incident: figures, chart, three reasons, the rule, approve or reject),
+**Activity** (each agent step), **Forecast lab**.
+
+The harness (`soc/agents/run.py`) walks through the origins of `ssh_forecasts` hour by hour. It does not forecast:
+the levels are B's. Each hour, in code:
+
+| Priority | Rule | What happens |
+| --- | --- | --- |
+| P1 | accepted login in the last 6 h from a /24 with at least `SOC_P1_MIN_FAILED` (5) failed attempts in 24 h | agents, always; never left at `monitor` |
+| P2 | level `act`, campaign running | agents: `rate_limit` or `block` |
+| watch | level `watch` | listed in the console, no agent, no approval needed |
+
+On this log the P1 rule never fires in the replayed week: the 178 accepted logins look like lab users. Their real use here is the guardrail: a network with accepted logins is never proposed for `block`.
+
+One incident (`soc/agents/pipeline.py`) is one Langfuse trace: orchestrator (function calling over the data and
+forecast steps), critic (can only downgrade), drafter (the firewall rule itself comes from code). Scores:
+`escalation_correct` (the next 6 h really reached the threshold, B's definition), `critic_downgraded`,
+`human_validation`. Nothing is executed, even after approval. Decisions are also written to `soc_decisions`,
+our only table.
+
+A full pass over the 164 origins with mock agents gives 190 `act` flags, 174 followed by an escalation and 16
+false alarms: the same figures as `ssh_backtests`.
+
+### Budgets (the log never ends)
+
+A budget may cut the work, never the visibility: what is not analysed is listed in the console with its reason.
+
+| Stage | Bound |
+| --- | --- |
+| Data read | per hour: that origin's forecasts, 24 h of events per incident, 72 h of history per ticket |
+| Tokens | `SOC_TOKEN_BUDGET` per 24 h of service, `SOC_P1_RESERVE` (20%) kept for P1 |
+| Analyst backlog | no new P2 incident while `--max-incidents` are waiting for a decision |
+| Context per call | tool result 750, case file 400, critic and drafter 2000 (estimated tokens); evidence fields never trimmed |
+| Reply | 6000 tokens per call as a safety stop (reasoning included); a cut-off reply is an error, not paid for twice |
+| Memory | case file: the last 3 incidents of the network with the analyst's decisions |
+

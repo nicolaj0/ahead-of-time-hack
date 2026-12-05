@@ -58,7 +58,7 @@ def check_clickhouse():
     import clickhouse_connect
 
     c = clickhouse_connect.get_client(
-        host=need("CLICKHOUSE_HOST"), port=8443, secure=True,
+        host=need("CLICKHOUSE_HOST"), port=int(os.getenv("CLICKHOUSE_PORT") or 8443), secure=True,
         username=os.getenv("CLICKHOUSE_USER", "default"),
         password=need("CLICKHOUSE_PASSWORD"),
     )
