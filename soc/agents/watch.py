@@ -3,7 +3,8 @@
 python -m soc.agents.watch [--fixture] [--interval 15]     (the console starts and stops it, see soc/agents/harness.py)
 
 One analysis at a time, most severe first, and the board is read again after each. The result, or why there is none,
-is kept per card in `oncall.json`, where the on-call screen reads it. Nothing is decided and nothing is executed."""
+is kept per card in `oncall.json`, where the on-call screen reads it. What the loop and the agents are doing right now,
+and a short trace of what they did, is in `oncall_loop.json`. Nothing is decided and nothing is executed."""
 import argparse
 import os
 import signal
@@ -18,10 +19,13 @@ from langfuse import get_client  # noqa: E402
 
 from hack import agent  # noqa: E402
 from soc import observability, risk  # noqa: E402
-from soc.agents import queue, sources  # noqa: E402
+from soc.agents import pipeline, queue, sources  # noqa: E402
 
 RETRY = 30  # seconds before the data source is tried again
 PAUSE = 600  # seconds without agents after three failures in a row: quota or outage
+TRACE = 40  # entries of the trace that are kept
+DOING = {"data": "reading 24 h of SSH activity", "forecast": "reading the forecast for the next 6 h",
+         "orchestrator": "choosing an action", "critic": "checking the proposal", "drafter": "writing the ticket"}
 
 
 class Stop(BaseException):
@@ -49,6 +53,34 @@ class Loop:
         self.reserve = float(os.getenv("SOC_P1_RESERVE") or 0.2)
         self.estimate = int(os.getenv("SOC_INCIDENT_TOKENS") or 10000)  # set aside before an analysis may start
         self.failures, self.paused_until = 0, 0.0
+        self.status, self.trace, self.analysing, self.held = {}, [], None, {}
+
+    def publish(self):
+        queue._write("oncall_loop.json", {"at": time.time(), **self.status, "analysing": self.analysing,
+                                          "trace": self.trace})
+
+    def report(self, **status):
+        self.status = status
+        self.publish()
+
+    def note(self, kind, text, **fields):
+        """Add to the trace. A read or an error that only repeats the last entry is counted, not listed again."""
+        last = self.trace[-1] if self.trace else {}
+        if kind in ("read", "error") and (last.get("kind"), last.get("text")) == (kind, text):
+            last.update(at=time.time(), count=last.get("count", 1) + 1)
+        else:
+            self.trace = [*self.trace, {"at": time.time(), "kind": kind, "text": text, **fields}][-TRACE:]
+        self.publish()
+
+    def begin(self, name):
+        self.analysing["running"][name] = time.time()
+        self.note("begin", f"{name}: {DOING[name]}", agent=name)
+
+    def step(self, name, seconds, output):
+        self.analysing["running"].pop(name, None)
+        result = pipeline.summary(name, output)
+        self.analysing["steps"].append({"agent": name, "seconds": seconds, "result": result})
+        self.note("step", f"{name}: {result} ({seconds:.1f} s)", agent=name)
 
     def hold_reason(self, c):
         """Why this card may not be analysed right now, or None. A possible compromise may use the reserve."""
@@ -64,10 +96,14 @@ class Loop:
         try:
             if agent.mocked() and not risk.mock_asked():
                 queue.oncall_put(c["id"], failed="RuntimeError: MISTRAL_API_KEY is not set")
+                self.note("failed", f"{c['net']}: agents failed (MISTRAL_API_KEY is not set)")
                 return
-            incident = risk.analyse(self.source, candidate, pd.Timestamp(c["t"]))
+            incident = risk.analyse(self.source, candidate, pd.Timestamp(c["t"]),
+                                    on_begin=self.begin, on_step=self.step)
             queue.oncall_put(c["id"], incident=incident, failed=None)
             self.failures = 0
+            self.note("done", f"{c['net']}: {pipeline.LABEL[incident['action']]} recommended "
+                              f"({incident['seconds']:.1f} s)")
             print(f"{c['net']}: {incident['action']} recommended", flush=True)
         except Exception as e:
             message = f"{type(e).__name__}: {str(e)[:200]}"
@@ -75,6 +111,7 @@ class Loop:
             self.failures += 1
             if self.failures >= 3:
                 self.paused_until, self.failures = time.time() + PAUSE, 0
+            self.note("failed", f"{c['net']}: agents failed ({message})")
             print(f"{c['net']}: agents failed ({message})", flush=True)
         finally:
             if used := observability.TOKENS - before:
@@ -91,19 +128,24 @@ class Loop:
                 if c["id"] not in done and not risk.stored_incident(c["id"]) and not risk.failure(c["id"])]
         held = {c["id"]: reason for c in todo if (reason := self.hold_reason(c))}
         free = [c for c in todo if c["id"] not in held]
-        status = {"forecast_at": snap["at"].isoformat(), "run_id": snap["run_id"], "held": held}
+        self.report(forecast_at=snap["at"].isoformat(), run_id=snap["run_id"], held=held)
+        self.note("read", f"Read the forecast of {snap['at']:%H:%M}: {len(snap['cards'])} at risk, "
+                          f"{len(todo)} to analyse")
+        for c in todo:
+            if c["id"] in held and self.held.get(c["id"]) != held[c["id"]]:
+                self.note("held", f"{c['net']} held back: {held[c['id']]}")
+        self.held = held
         if not free:
-            report(analysing=None, **status)
             return False
         c = free[0]
-        report(analysing={"id": c["id"], "net": c["net"]}, **status)
-        self.analyse(c, snap["candidates"][c["id"]])
-        report(analysing=None, **status)
+        self.analysing = {"id": c["id"], "net": c["net"], "started": time.time(), "running": {}, "steps": []}
+        self.note("start", f"Analysing {c['net']}" + (" (possible compromise)" if c["compromise"] else ""))
+        try:
+            self.analyse(c, snap["candidates"][c["id"]])
+        finally:
+            self.analysing = None
+            self.publish()
         return True
-
-
-def report(**status):
-    queue._write("oncall_loop.json", {"at": time.time(), **status})
 
 
 def main():
@@ -124,7 +166,8 @@ def main():
             except (Exception, SystemExit) as e:  # unreachable data source, or its settings are missing
                 loop.source, wait = None, RETRY
                 message = f"{type(e).__name__}: {str(e)[:200]}"
-                report(analysing=None, held={}, error=message)
+                loop.report(held={}, error=message)
+                loop.note("error", f"The board could not be read: {message}")
                 print(f"the board could not be read: {message}", flush=True)
             time.sleep(wait)
     except (Stop, KeyboardInterrupt):

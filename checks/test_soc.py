@@ -163,6 +163,30 @@ assert risk.failure("b") is None
 queue.DIR = pathlib.Path(tempfile.mkdtemp())
 print("on-call board: ok")
 
+# The live loop's trace: what it read, which agent began and finished what, and idle reads counted, not repeated
+from soc.agents import watch  # noqa: E402
+
+mock, os.environ["MISTRAL_MOCK"] = os.environ.get("MISTRAL_MOCK", ""), "1"
+queue.DIR = pathlib.Path(tempfile.mkdtemp())
+loop, seen = watch.Loop(True), []
+publish = loop.publish
+loop.publish = lambda: (publish(), seen.append(json.loads((queue.DIR / "oncall_loop.json").read_text())))
+assert loop.tick()
+kinds = [e["kind"] for e in loop.trace]
+assert kinds[:2] == ["read", "start"] and kinds[-1] == "done", kinds
+assert {e["agent"] for e in loop.trace if e["kind"] == "step"} == set(pipeline.AGENTS)
+assert [e["agent"] for e in loop.trace if e["kind"] == "begin"][0] == "orchestrator"
+assert any(list((s["analysing"] or {}).get("running", {})) == ["orchestrator", "data"] for s in seen)
+assert seen[-1]["analysing"] is None
+while loop.tick():
+    pass
+assert not loop.tick()
+assert loop.trace[-1]["kind"] == "read" and loop.trace[-1]["count"] >= 2, loop.trace[-1]
+assert len(loop.trace) <= watch.TRACE
+os.environ["MISTRAL_MOCK"] = mock
+queue.DIR = pathlib.Path(tempfile.mkdtemp())
+print("live loop trace: ok")
+
 # Alert levels are B's rule; guardrails hold whatever the models say
 assert [sources.level_of(m, q, 100) for m, q in ((100, 300), (99, 100), (10, 99))] == ["act", "watch", "ok"]
 assert pipeline.guard("block", None, {"accepted_logins": 2}, "P2")[0] == "rate_limit"

@@ -144,17 +144,46 @@ def no_answer(c, failure, live):
             st.rerun(scope="fragment")
         return
     status = harness.loop_status()
+    analysing = status.get("analysing") or {}
+    if analysing.get("id") == c["id"] and "steps" in analysing:  # a loop started by older code reports no steps
+        st.fragment(at_work, run_every=1)(c["id"])
+        return
     if not live:
         text = "The live loop is paused, so the agents are not asked. Start it to analyse this network."
     elif held := status.get("held", {}).get(c["id"]):
         text = f"The live loop is holding this network back: {held}."
-    elif (status.get("analysing") or {}).get("id") == c["id"]:
-        text = "The agents are reading the activity and the forecast…"
     elif status.get("error"):
         text = f"The live loop cannot read the data: {status['error']}"
     else:
         text = "Queued: the live loop analyses one network at a time, the most severe first."
     st.html(view.waiting(text))
+
+
+def at_work(card_id):
+    """The agents' trace on this network, redrawn every second without redrawing the screen around it."""
+    analysing = harness.loop_status().get("analysing") or {}
+    if analysing.get("id") != card_id:
+        st.rerun()  # the agents are done, or the loop stopped: show what came of it at once
+    st.html(view.agent_trace(analysing, time.time()))
+
+
+def feed():
+    """What the live loop is doing, or did before it was stopped."""
+    st.html(look.section("Agent activity", "brain"))
+    if trace := harness.loop_trace():
+        st.html(view.activity(trace, harness.loop_running()))
+
+
+def loop_now():
+    """The live loop in the sidebar, whether or not there is anything to analyse."""
+    live, status = harness.loop_running(), harness.loop_status()
+    state = view.live_state(status, live)
+    here = view.current_station(state, list((status.get("analysing") or {}).get("running", {})))
+    came, at, move = st.session_state.get("oncall_ring", (None, None, 0))
+    if here != at:
+        came, at, move = at, here, move + 1
+        st.session_state["oncall_ring"] = (came, at, move)
+    st.html(view.loop_ring(status, live, state, came, move))
 
 
 def decision(c, live):
@@ -232,6 +261,9 @@ def sidebar():
     with st.sidebar:
         running, run = harness.loop_running(), harness.loop_current()
         st.html(look.section("Live loop", "radar"))
+        st.html(view.STYLE)  # the sidebar is drawn before the screen
+        st.fragment(loop_now, run_every=1 if running else None)()
+        st.fragment(feed, run_every=2 if running else None)()
         with st.container(key="oncall-run"):  # one of the two is always off: the other carries the weight
             c1, c2 = st.columns([3, 2])
             if c1.button("Start", key="loop-start", type="primary", disabled=running, width="stretch"):

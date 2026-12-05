@@ -119,6 +119,11 @@ def loop_status():
     return (_current("oncall_loop.json") or {}) if loop_running() else {}
 
 
+def loop_trace():
+    """What the live loop did, oldest first: of the running loop, or of the last one once it has ended."""
+    return (_current("oncall_loop.json") or {}).get("trace", [])
+
+
 def log_tail(lines=15, name="run.log"):
     p = queue.DIR / name
     return "\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:]) if p.exists() else ""
