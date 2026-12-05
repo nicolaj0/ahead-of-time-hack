@@ -1,7 +1,9 @@
 """The on-call board: which networks need a decision now, how bad, and the figures behind it.
 
 The board is code: the levels are B's (ssh_risk), the evidence is A's events. The recommendation for one card is the
-agents' (soc/agents/pipeline.py), asked with `analyse`. Nothing is executed. No Streamlit here: see soc/oncall.py."""
+agents' (soc/agents/pipeline.py), asked with `analyse` by the live loop (soc/agents/watch.py). Nothing is executed.
+No Streamlit here: see soc/oncall.py."""
+import os
 import time
 
 from soc.agents import pipeline, queue
@@ -108,6 +110,22 @@ def analyse(source, c, t):
     if incident["invalid_answer"]:
         raise RuntimeError("the orchestrator answered outside the closed list of actions")
     return {**incident, "seconds": round(time.monotonic() - start, 1)}
+
+
+def mock_asked():
+    """Mock agents only when asked for by name: a missing key is a failure here, not a silent stand-in."""
+    return os.getenv("MISTRAL_MOCK") == "1"
+
+
+def stored_incident(card_id):
+    """The agents' analysis kept for this card, unless it was made in the other mode (mock or Mistral)."""
+    incident = queue.oncall(card_id).get("incident")
+    return incident if incident and incident["mocked"] == mock_asked() else None
+
+
+def failure(card_id):
+    """Why the agents could not analyse this card, or None. A failure is not retried until someone asks."""
+    return queue.oncall(card_id).get("failed")
 
 
 def ticket(c, choice, incident=None):

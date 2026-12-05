@@ -26,13 +26,13 @@
        "caption": "Output: rate limit kept, not lowered", "source": "real trace · Mistral agents"}
     ],
     "approve": [
-      {"image": "con1_decision.png", "from": [315, 140, 1575, 415], "to": [340, 145, 1560, 410], "box": [345, 312, 1175, 412],
+      {"image": "con1_decision.png", "from": [465, 148, 1730, 405], "to": [490, 150, 1715, 402], "box": [508, 326, 1318, 395],
        "caption": "SOC console: the decision screen", "source": "console · local replay"},
-      {"image": "con1_decision.png", "from": [330, 485, 1560, 765], "to": [340, 600, 1200, 760], "box": [370, 620, 1148, 694],
+      {"image": "con1_decision.png", "from": [470, 470, 1730, 745], "to": [490, 590, 1340, 725], "box": [521, 606, 1305, 664],
        "caption": "Julien approves the rate limit", "source": "console · local replay"},
-      {"image": "con2_recorded.png", "from": [1545, 72, 1880, 145], "to": [1545, 72, 1880, 145], "max_scale": 2.6,
+      {"image": "con2_recorded.png", "from": [1543, 70, 1880, 148], "to": [1543, 70, 1880, 148], "max_scale": 2.6,
        "caption": "Recorded. Nothing was executed.", "source": "console · local replay"},
-      {"image": "con3_decided.png", "from": [315, 140, 1580, 495], "to": [315, 360, 1580, 495], "box": [322, 436, 1575, 490],
+      {"image": "con3_decided.png", "from": [465, 148, 1730, 492], "to": [465, 365, 1730, 492], "box": [470, 430, 1724, 483],
        "caption": "Decided. Reviewed again only if still at risk", "source": "console · local replay"}
     ],
     "audit": [

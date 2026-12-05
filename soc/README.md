@@ -69,7 +69,7 @@ not claim better MAE. Timestral-209M and a log scale were tried and did not help
 
 ```bash
 python -m soc.agents.run --from "2018-01-03 03:00" --hours 4   # one pass over 4 forecast origins
-python -m soc.serve                                            # console on :8501 + the harness as a service
+python -m soc.serve                                            # console on :8501, the live loop and the harness
 streamlit run app.py                                           # console only; start and stop the harness from it
 python checks/test_soc.py                                      # offline test: synthetic data, no keys, no tokens
 ```
@@ -84,9 +84,16 @@ The sidebar, always open, switches between two views, shows what is going on (`s
 recommendation with its reasons and its risk, the two other responses, or reject and escalate to the SOC lead. Under
 it: the forecast, what stands out, what the backtest says about this kind of alert, and the run with its Langfuse
 trace. The other networks at risk are listed and can be brought into the panel. The agents run once per network and
-forecast, for the network on screen; the result is kept in `oncall.json` in the queue directory. If they fail,
-nothing is recommended. Mock agents are used only with `MISTRAL_MOCK=1`. The look every view shares is in
+forecast, for every network at risk, by the live loop (below); the result is kept in `oncall.json` in the queue
+directory. If they fail, nothing is recommended, and the failure is retried only when asked. Mock agents are used only with `MISTRAL_MOCK=1`. The look every view shares is in
 `soc/look.py`; what only this screen needs is in `soc/oncall_view.py`.
+
+The **live loop** (`soc/agents/watch.py`) is its own process, started and stopped from the sidebar (**Live loop**:
+Start, Stop). Every 15 s it reads the board from ClickHouse and has the agents analyse each network that newly needs a
+decision, one at a time, possible compromises first, within the token budget (`SOC_TOKEN_BUDGET`, with
+`SOC_P1_RESERVE` kept for compromises). The screen announces a new risk and a recommendation that became ready. While
+the loop is stopped the on-call screen reads nothing from ClickHouse and asks no agent: it shows the last board it
+read, marked as paused, and decisions can still be recorded. `soc.serve` starts the loop with the console.
 
 **Agent replay**: **Triage** (queue and the selected incident: figures, chart, three reasons, the rule, approve or
 reject) and **Activity** (each agent step).
