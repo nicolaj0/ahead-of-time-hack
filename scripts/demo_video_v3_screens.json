@@ -1,0 +1,49 @@
+{
+  "_comment": "Real screens for demo_video_v3.py --screens <dir>. Coordinates in source pixels: from/to = crop at the start/end of the still (slow pan/zoom), box = highlight. Langfuse: one real incident trace (Mistral agents, ClickHouse data); console: local replay of a simulated attack. Narration lines rewritten to match that trace (the agents proposed a rate limit and the critic kept it).",
+  "narration": {
+    "critic": [["The first agent proposed to block the network.", "The first agent proposed a rate limit."],
+               ["Here, it kept the block.", "Here, it kept the rate limit."]],
+    "approve": [["The agents recommend the block.", "The agents recommend a rate limit."]],
+    "audit": [["What it cost. ", ""]]
+  },
+  "scenes": {
+    "trace": [
+      {"image": "lf1_tree.jpg", "mask": [[734, 334, 762, 368]], "from": [205, 45, 1482, 678], "to": [205, 45, 1300, 600],
+       "caption": "Langfuse: one incident, one trace", "source": "real trace · Mistral agents"},
+      {"image": "lf1_tree.jpg", "mask": [[734, 334, 762, 368]], "from": [205, 160, 900, 678], "to": [205, 200, 760, 678], "box": [212, 212, 592, 678],
+       "caption": "Orchestrator, two tools, critic, drafter", "source": "real trace · Mistral agents"},
+      {"image": "lf2_generation.jpg", "from": [205, 160, 1482, 640], "to": [600, 165, 1482, 560], "box": [612, 172, 1140, 232],
+       "caption": "Each Mistral call: model, tokens, latency", "source": "real trace · Mistral agents"}
+    ],
+    "critic": [
+      {"image": "lf3_critic.jpg", "from": [205, 160, 1482, 678], "to": [600, 160, 1482, 670], "box": [612, 170, 1460, 232],
+       "caption": "The critic's step", "source": "real trace · Mistral agents"},
+      {"image": "lf4_critic_input.jpg", "from": [600, 280, 1482, 678], "to": [610, 320, 1460, 640], "box": [628, 356, 1440, 500],
+       "caption": "Input: the proposal (rate limit)", "source": "real trace · Mistral agents"},
+      {"image": "lf5_critic_range.jpg", "mask": [[1024, 494, 1052, 526]], "from": [600, 280, 1482, 678], "to": [610, 300, 1460, 678], "box": [628, 315, 1440, 432],
+       "caption": "Input: forecast range, next 6 h (median 282, high 4,496)", "source": "real trace · Mistral agents"},
+      {"image": "lf5_critic_range.jpg", "mask": [[1024, 494, 1052, 526]], "from": [600, 480, 1482, 678], "to": [610, 500, 1460, 676], "box": [628, 538, 1440, 674],
+       "caption": "Output: rate limit kept, not lowered", "source": "real trace · Mistral agents"}
+    ],
+    "approve": [
+      {"image": "con1_decision.png", "from": [315, 140, 1575, 415], "to": [340, 145, 1560, 410], "box": [345, 312, 1175, 412],
+       "caption": "SOC console: the decision screen", "source": "console · local replay"},
+      {"image": "con1_decision.png", "from": [330, 485, 1560, 765], "to": [340, 600, 1200, 760], "box": [370, 620, 1148, 694],
+       "caption": "Julien approves the rate limit", "source": "console · local replay"},
+      {"image": "con2_recorded.png", "from": [1545, 72, 1880, 145], "to": [1545, 72, 1880, 145], "max_scale": 2.6,
+       "caption": "Recorded. Nothing was executed.", "source": "console · local replay"},
+      {"image": "con3_decided.png", "from": [315, 140, 1580, 495], "to": [315, 360, 1580, 495], "box": [322, 436, 1575, 490],
+       "caption": "Decided. Reviewed again only if still at risk", "source": "console · local replay"}
+    ],
+    "audit": [
+      {"image": "lf6_scores.jpg", "from": [205, 40, 1482, 470], "to": [205, 45, 1100, 125], "box": [212, 88, 905, 116],
+       "caption": "Same trace, after the approval", "source": "real trace · Mistral agents"},
+      {"image": "lf6_scores.jpg", "from": [600, 330, 1482, 470], "to": [640, 340, 1300, 465], "box": [648, 380, 1250, 462],
+       "caption": "Scores: human_validation, escalation_correct, critic_downgraded", "source": "real trace · Mistral agents"},
+      {"image": "lf7_timeline.jpg", "from": [205, 40, 1482, 520], "to": [205, 160, 610, 515], "box": [210, 255, 600, 510],
+       "caption": "How long each agent and each call took", "source": "real trace · Mistral agents"},
+      {"image": "lf2_generation.jpg", "from": [600, 160, 1482, 400], "to": [600, 165, 1200, 232], "box": [612, 205, 1140, 230],
+       "caption": "Tokens per call, model name", "source": "real trace · Mistral agents"}
+    ]
+  }
+}

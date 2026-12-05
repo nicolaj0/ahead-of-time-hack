@@ -77,8 +77,8 @@ python checks/test_soc.py                                      # offline test: s
 The console works on ClickHouse. For tests only: `--fixture` (or `SOC_FIXTURE=1` for the console) uses synthetic
 data, shown as such, and `MISTRAL_MOCK=1` replaces the agents with fixed rules.
 
-The sidebar, closed by default, switches between three views, and holds **Demo: simulated attack** on the first two
-(off on synthetic data).
+The sidebar, always open, switches between two views, shows what is going on (`soc/rail.py`), and opens two modals:
+**New replay** (Agent replay) and **Simulate attack** (both views, off on synthetic data).
 
 **On call** (default) reads B's live forecast. One network that needs a decision fills the panel: the agents'
 recommendation with its reasons and its risk, the two other responses, or reject and escalate to the SOC lead. Under
@@ -89,7 +89,7 @@ nothing is recommended. Mock agents are used only with `MISTRAL_MOCK=1`. The loo
 `soc/look.py`; what only this screen needs is in `soc/oncall_view.py`.
 
 **Agent replay**: **Triage** (queue and the selected incident: figures, chart, three reasons, the rule, approve or
-reject) and **Activity** (each agent step). **Forecast lab**: the sample series.
+reject) and **Activity** (each agent step).
 
 The harness (`soc/agents/run.py`) walks through the origins of `ssh_forecasts` hour by hour. It does not forecast:
 the levels are B's. Each hour, in code:
@@ -203,7 +203,7 @@ What the mock agents do on each (`checks/test_scenarios.py`, local ClickHouse, s
 With Mistral instead of the mock, the critic can also downgrade (e.g. `fading` to monitor); the guardrails hold
 whatever the models say.
 
-**From the console** (`soc/demo_panel.py`, off on synthetic data), sidebar expander **Demo: simulated attack**:
+**From the console** (`soc/demo_panel.py`, off on synthetic data), sidebar button **Simulate attack**, which opens the **Demo: simulated attack** modal:
 
 On the **On call** view there is no agents checkbox and no harness pass: the screen reads the new live forecast at once,
 and its own agents analyse the network in the panel. The steps below are the **Agent replay** view's.

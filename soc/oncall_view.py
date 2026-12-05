@@ -8,75 +8,93 @@ import altair as alt
 import pandas as pd
 
 from soc import risk
-from soc.look import CHART, block, eyebrow, note, pill, top  # noqa: F401  (eyebrow, note: used by soc/oncall.py)
+from soc.look import (CHART, block, chip, eyebrow, icon, label, note, pill, script, top,  # noqa: F401
+                      watch)  # some of these are for soc/oncall.py
 
 STYLE = """<style>
-/* The decision: one block, red on top, light underneath */
-.st-key-hero {gap:0}
-.banner {background:var(--red); color:#fff; border-radius:12px 12px 0 0; padding:20px 28px 24px; display:flex;
-  gap:20px; align-items:center}
-.banner .dot {width:16px; height:16px; border-radius:50%; background:#fff; flex:none; margin-left:0}
-.banner .eyebrow {color:#fff}
-.banner h1 {font-size:34px; line-height:1.15}
-.banner .wait {margin-left:auto; text-align:right; flex:none; font-size:14px}
-.banner .clock {display:block; font-size:34px; font-variant-numeric:tabular-nums}
-.st-key-hero-body {background:var(--light); border-radius:0 0 12px 12px; padding:26px 28px 24px; color:var(--ink)}
-.st-key-hero-body .aot {color:var(--ink)}
-.st-key-hero-body .aot .eyebrow {color:var(--muted-ink)}
+/* The decision: one surface, a red alert bar on top, the recommendation and the other responses underneath.
+   Built from the shared tokens and components (soc/look.py); only sizes and the red bar are its own. */
+.st-key-hero {gap:0; border-color:rgba(255,107,99,.7); background:#1e1e1e;
+  box-shadow:0 0 0 4px rgba(196,43,35,.1), 0 0 56px -14px rgba(229,72,62,.5), 0 28px 60px -28px #000}
+.st-key-hero::before {--t:var(--red-hi)}
+.st-key-hero:has(.banner.new) {animation:rise .28s var(--ease) backwards, sweep 1.3s ease-in-out .3s 3}
+.banner {background:linear-gradient(90deg, #c42b23, #a3241d); color:#fff;
+  box-shadow:inset 0 2px 0 var(--red-hi); border-bottom:1px solid rgba(255,107,99,.45); padding:20px 26px 20px;
+  display:flex; gap:18px; align-items:center; position:relative; overflow:hidden}
+/* A light that runs along the top edge of the alert bar while it waits */
+@keyframes scan {from {transform:translateX(-100%)} to {transform:translateX(500%)}}
+.banner::after {content:""; position:absolute; top:0; left:0; width:22%; height:2px;
+  background:linear-gradient(90deg, transparent, #fff, transparent); animation:scan 5s linear infinite}
+/* The beacon: a small, quiet radar. A core, one thin ring, and a faint sweep that turns slowly. */
+@keyframes turn {to {transform:rotate(1turn)}}
+.banner .dot {position:relative; width:22px; height:22px; flex:none; margin-left:0; border-radius:50%;
+  border:1px solid rgba(255,255,255,.28); background:radial-gradient(circle, #fff 0 2.5px, transparent 3.5px)}
+.banner .dot::before {content:""; position:absolute; inset:0; border-radius:50%;
+  background:conic-gradient(from 0deg, transparent 0 62%, rgba(255,255,255,.4) 100%);
+  animation:turn 4s linear infinite}
+.banner .eyebrow {color:#ffc9c5}
+.banner h1 {font-size:27px; margin-top:4px}
+.banner p {color:var(--text)}
+.banner .wait {margin-left:auto; text-align:right; flex:none; font-family:var(--mono); font-size:11px;
+  letter-spacing:.09em; text-transform:uppercase; color:#ffc9c5}
+.banner .clock {font-size:30px; letter-spacing:0; color:#fff; text-shadow:0 0 18px rgba(255,255,255,.35)}
+.banner .wait .ico {font-size:17px; color:#ffc9c5; vertical-align:.15em}
+.banner .wait .clock::after {content:""; display:block}
+.st-key-hero-body {padding:24px 26px 22px}
 .st-key-hero-body [data-testid="stColumn"] > [data-testid="stVerticalBlock"] {height:100%; gap:.75rem}
 .st-key-hero-body [data-testid="stLayoutWrapper"]:has(> .st-key-rec) {flex:1; display:flex; flex-direction:column}
-.st-key-rec {flex:1; background:var(--card); border:3px solid var(--ink); border-radius:12px; padding:24px 26px 26px;
-  gap:1rem}
+.st-key-rec {flex:1; background:#2a2a2a; border:1px solid rgba(255,255,255,.4); border-radius:var(--r);
+  padding:22px 24px 24px; gap:1rem}
+.st-key-rec:has([data-testid="stSpinner"]) {animation:working 1.6s ease-in-out infinite}
+@keyframes working {50% {border-color:rgba(232,169,58,.7)}}
 .st-key-rec > :last-child {margin-top:auto}
-.st-key-rec .aot .eyebrow {color:var(--amber-ink)}
-.rec h2 {font-size:38px; margin:8px 0 12px}
-.rec p {font-size:17px; margin-bottom:12px; max-width:62ch}
-.rec .alert {border:2px solid var(--red); border-radius:8px; padding:10px 14px; font-size:15px; font-weight:600}
-.rec .small {font-size:13px; color:var(--muted-ink)}
-.rec.none h2 {font-size:28px}
-.hint {font-size:14px; color:var(--muted-ink) !important}
-[class*="st-key-card-alt-"] {background:var(--card); border:1.5px solid #8b97a8; border-radius:12px;
-  padding:16px 19px 18px; gap:.6rem}
-.alt h3 {font-size:22px; margin-bottom:4px}
-.alt p {font-size:15px; color:var(--muted-ink)}
+.st-key-rec .aot .eyebrow {color:var(--amber)}
+.rec h2 {font-size:31px; margin:8px 0 12px}
+.rec p {font-size:16px; line-height:1.55; margin-bottom:12px; max-width:66ch; color:var(--dim)}
+.rec p b {font-weight:600; color:#fff}
+.rec .alert {color:#fff; border:1px solid rgba(255,107,99,.55); background:rgba(196,43,35,.14); border-radius:var(--r);
+  padding:10px 14px; font-size:15px; font-weight:500}
+.rec .small {font-size:13px; color:var(--muted)}
+.rec.none h2 {font-size:24px}
+.hint {font-size:13px; color:var(--muted) !important}
+[class*="st-key-card-alt-"]:has(button:disabled) {opacity:.55}
+[class*="st-key-card-alt-"] {background:#242424; border:1px solid var(--edge-2); border-radius:var(--r); padding:16px 18px 18px; gap:.6rem}
+.alt h3 {font-size:18px; margin-bottom:4px}
+.alt p {font-size:14px; color:var(--muted)}
 
-.stApp .st-key-hero-body button {border-radius:8px; border:2px solid var(--ink); background:var(--card); color:var(--ink);
-  min-height:46px}
-.stApp .st-key-hero-body button p {font-family:var(--body); font-size:16px; font-weight:600}
-.stApp .st-key-hero-body button:hover, .stApp .st-key-hero-body button:focus-visible {background:#e8edf5; color:var(--ink);
-  border-color:var(--ink)}
-.stApp .st-key-hero-body button:focus-visible {outline:3px solid var(--link); outline-offset:2px}
-.stApp .st-key-hero-body button:disabled {border-color:#c3cad5; color:#8b97a8; background:var(--card)}
-.stApp .st-key-rec [class*="st-key-approve-"] button {background:var(--ink); color:#fff; min-height:68px}
-.stApp .st-key-rec [class*="st-key-approve-"] button p {font-size:22px; font-weight:700}
-.stApp .st-key-rec [class*="st-key-approve-"] button:hover, .stApp .st-key-rec [class*="st-key-approve-"] button:focus-visible {
-  background:#1c3257; color:#fff}
+.stApp .st-key-hero-body button {min-height:42px}
+.stApp .st-key-rec [class*="st-key-approve-"] button {min-height:58px}
+.stApp .st-key-rec [class*="st-key-approve-"] button p {font-size:15px; letter-spacing:.1em}
+.stApp .st-key-rec [class*="st-key-approve-"] button p::before {content:""; --i:var(--ico-check); margin-right:.6em}
+.stApp .st-key-hero-body .st-key-escalate button p::after {content:""; --i:var(--ico-arrow-up-right); margin-left:.4em}
 .stApp .st-key-hero-body .st-key-escalate button {border:0; background:transparent; min-height:0; padding:4px 0}
-.stApp .st-key-hero-body .st-key-escalate button, .stApp .st-key-hero-body .st-key-escalate button > div {justify-content:flex-start;
-  text-align:left}
-.stApp .st-key-hero-body .st-key-escalate button p {color:var(--link); text-decoration:underline; font-size:15px}
-.stApp .st-key-hero-body .st-key-escalate button:hover {background:transparent}
-.st-key-hero-body [data-testid="stSpinner"] {color:var(--ink)}
+.stApp .st-key-hero-body .st-key-escalate button, .stApp .st-key-hero-body .st-key-escalate button > div {
+  justify-content:flex-start; text-align:left}
+.stApp .st-key-hero-body .st-key-escalate button p {color:var(--link-dark); text-decoration:underline;
+  text-underline-offset:3px}
+.stApp .st-key-hero-body .st-key-escalate button:hover p {color:#fff}
 
-/* Dark panels */
-[class*="st-key-row-"] {background:var(--panel); border:1px solid var(--edge); border-radius:12px; padding:10px 18px}
+/* Panels under the decision */
 .st-key-panel-forecast {padding:22px 24px 18px; gap:.5rem}
-.axis {display:flex; font-size:12px; color:var(--muted)}
+.axis {display:flex; font-family:var(--mono); font-size:10px; letter-spacing:.07em; text-transform:uppercase;
+  color:var(--faint)}
 .panel.stands .eyebrow {color:var(--amber)}
-.fact {display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.1fr); gap:16px; margin-top:14px}
-.fact .num {font-size:23px}
-.fact p {font-size:14px; line-height:1.4}
+.fact {display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.1fr); gap:16px; margin-top:14px;
+  padding-top:14px; border-top:1px solid var(--edge)}
+.fact .num {font-size:19px}
+.fact:has(.num.dim) p {color:var(--faint)}
+.fact p {font-size:13px; line-height:1.45; color:var(--muted)}
 .calm {padding:34px 28px}
-.calm h1 {font-size:30px; margin-bottom:6px}
-.limits {font-size:13px; color:var(--muted) !important}
+.calm h1 {font-size:26px; margin-bottom:6px}
+.limits {font-size:12px; color:var(--faint) !important}
 
 @media (max-width:760px) {
   .banner {flex-wrap:wrap; padding:18px}
   .banner > div {flex:1 1 0; min-width:0}
-  .banner h1 {font-size:26px; overflow-wrap:anywhere}
-  .banner > .wait {flex:1 0 100%; margin-left:36px; text-align:left}
+  .banner h1 {font-size:21px; overflow-wrap:anywhere}
+  .banner > .wait {flex:1 0 100%; margin-left:40px; text-align:left}
   .st-key-hero-body {padding:16px}
-  .rec h2 {font-size:28px}
+  .rec h2 {font-size:24px}
 }
 </style>"""
 
@@ -90,20 +108,10 @@ def clock(seconds):
     return f"{h}:{m:02}:{s:02}" if h else f"{m:02}:{s:02}"
 
 
-def script(tab_title):
-    """Keeps the browser tab's title, and ticks every element that carries `data-since` (epoch seconds)."""
-    return (f"<script>clearInterval(window.__soc); window.__soc = setInterval(() => {{"
-            f"if (document.title !== '{tab_title}') document.title = '{tab_title}';"
-            "for (const e of document.querySelectorAll('[data-since]')) {"
-            "const n = Math.max(0, Math.floor(Date.now() / 1000 - e.dataset.since)), h = Math.floor(n / 3600),"
-            "t = [Math.floor(n / 60) % 60, n % 60].map(x => String(x).padStart(2, '0')).join(':');"
-            "e.textContent = h ? h + ':' + t : t}}, 500)</script>")
-
-
 def header(high, watch, quiet, badge):
-    pills = (pill(f"{high:,} high" + (", act now" if high else ""), "act" if high else "quiet")
-             + pill(f"{watch:,} to watch") + pill(f"{quiet:,} quiet", "quiet"))
-    return top("On-call queue", pills, badge)
+    pills = (pill(f"{high:,} high" + (", act now" if high else ""), "act" if high else "quiet", "queue/high")
+             + pill(f"{watch:,} to watch", "" if watch else "quiet", "queue/watch") + pill(f"{quiet:,} quiet", "quiet", "queue/quiet"))
+    return top("On-call queue", pills, badge, ico="radar")
 
 
 def headline(c):
@@ -115,9 +123,9 @@ def headline(c):
 def banner(c, since, new):
     kind = "Possible compromise" if c["compromise"] else "High severity"
     return block(
-        f'<span class="dot"></span><div><p class="eyebrow">{"New · " if new else ""}{kind}, decision required</p>'
-        f'<h1>{escape(headline(c))}</h1></div><div class="wait"><span class="num clock" data-since="{since:.0f}">'
-        f'{clock(time.time() - since)}</span>waiting for a human decision</div>', "banner")
+        f'<span class="dot"></span><div><p class="eyebrow">{chip("New") if new else ""}{icon("shield-alert")}{kind}, decision required</p>'
+        f'<h1>{escape(headline(c))}</h1></div><div class="wait">{icon("timer")}<span class="num clock" data-since="{since:.0f}">'
+        f'{clock(time.time() - since)}</span>waiting for a human decision</div>', "banner new" if new else "banner")
 
 
 def _sentence(text):
@@ -135,7 +143,7 @@ def recommendation(c, incident, action_title):
                  "compromise: open sessions and stolen passwords stay as they are.</p>")
     small = " ".join([f"Confidence: {incident['confidence']}."] + incident["guardrails"])
     return block(
-        f'<p class="eyebrow">Recommended by the agent, {checked}</p><h2>{escape(action_title)}</h2>{alert}'
+        f'<p class="eyebrow">{icon("brain")}Recommended by the agent, {checked}</p><h2>{escape(action_title)}</h2>{alert}'
         f"<p><b>Why.</b> {escape(why)} <b>Critic:</b> {escape(_sentence(incident['critic_note']))}</p>"
         f"<p><b>Risk if wrong.</b> {escape(_sentence(incident['risk']))} Re-evaluate after 6 hours, by a human: "
         f'nothing is forecast beyond that.</p><p class="small">{escape(small)}</p>', "rec")
@@ -146,7 +154,7 @@ def no_recommendation(failure):
         failure += (". Retry repeats this answer from the cache until the reply cap (SOC_MAX_OUTPUT_ORCHESTRATOR, "
                     "_CRITIC, _DRAFTER) is raised.")
     return block(
-        '<p class="eyebrow">No recommendation</p><h2>The agents could not analyse this network</h2>'
+        f'<p class="eyebrow">{icon("triangle-alert")}No recommendation</p><h2>The agents could not analyse this network</h2>'
         f"<p>{escape(failure or 'No answer yet.')}</p><p><b>Nothing is recommended.</b> Read the forecast and the "
         "evidence below, then choose a response or escalate.</p>", "rec none")
 
@@ -164,7 +172,8 @@ def alternative(c, choice, name, side_effect, off):
                                      "nothing stops this source while you watch."))
     else:
         text = f"Risk if wrong: {side_effect.rstrip('.')}."
-    return block(f"<h3>{escape(name)}</h3><p>{escape(text)}</p>", "alt")
+    ico = {"block": "ban", "rate_limit": "gauge", "monitor": "eye"}[choice]
+    return block(f"<h3>{icon(ico)}{escape(name)}</h3><p>{escape(text)}</p>", "alt")
 
 
 def row(c, incident, new):
@@ -172,18 +181,18 @@ def row(c, incident, new):
             else f"heading to {risk.times(c['ratio'])} times the threshold within 6 hours")
     if incident:
         what += f" · agent recommends {incident['action'].replace('_', ' ')}"
-    return block(f'<b class="num">{escape(c["net"])}</b><span>{"New · " if new else ""}{escape(what)}</span>', "line")
+    return block(f'<b class="num">{escape(c["net"])}</b><span>{chip("New") if new else ""}{escape(what)}</span>', "line")
 
 
 def figures(c):
     def figure(label, value, kind=""):
         shown = "–" if value is None else f"{value:,.0f}"
-        return f'<div><span>{label}</span><b class="num {kind}">{shown}</b></div>'
+        return f'<div><span>{label}</span><b class="num {kind}"{watch(f"{c['id']}/{label}")}>{shown}</b></div>'
 
     title = "Why now: the forecast" if c["forecast"] else "No forecast for this network: the login is the risk"
-    return block(f'<p class="eyebrow">{title}</p><div class="figures">'
-                 + figure("Last 6 h", c["last_6h"]) + figure("Next 6 h, median", c["median"], "amber")
-                 + figure("Worst case (q90)", c["q90"], "amber") + figure("Threshold", c["threshold"]) + "</div>")
+    return block(f'{label(title, "trending-up")}<div class="figures">'
+                 + figure("Last 6 h", c["last_6h"], "dim") + figure("Next 6 h, median", c["median"], "amber")
+                 + figure("Worst case (q90)", c["q90"], "dim") + figure("Threshold", c["threshold"], "dim") + "</div>")
 
 
 def chart(c):
@@ -194,7 +203,7 @@ def chart(c):
     y = lambda col: alt.Y(f"{col}:Q", axis=None)
     layers = [alt.Chart(pd.DataFrame({"value": [pace]})).mark_rule(color=CHART["threshold"], strokeDash=[6, 4]).encode(y=y("value")),
               alt.Chart(pd.DataFrame({"date": [seen.date.iloc[0]], "value": [pace], "text": ["threshold, per hour"]}))
-              .mark_text(color=CHART["threshold"], align="left", dx=4, dy=-9, fontSize=12).encode(x=x, y=y("value"), text="text:N")]
+              .mark_text(color=CHART["threshold"], align="left", dx=4, dy=-9, fontSize=10, font=CHART["font"]).encode(x=x, y=y("value"), text="text:N")]
     end = now.value
     if c["forecast"]:
         f = pd.DataFrame(c["forecast"], columns=["date", "q10", "median", "q90"])
@@ -204,7 +213,7 @@ def chart(c):
         end = f.date.iloc[-1]
         tip = [alt.Tooltip("date:T", format="%d %b %H:00", title="hour"), alt.Tooltip("median:Q", format=",.0f"),
                alt.Tooltip("q10:Q", format=",.0f"), alt.Tooltip("q90:Q", format=",.0f")]
-        layers += [alt.Chart(f).mark_area(color=CHART["band"], opacity=0.75).encode(x=x, y=y("q10"), y2="q90:Q"),
+        layers += [alt.Chart(f).mark_area(color=CHART["band"], opacity=0.6).encode(x=x, y=y("q10"), y2="q90:Q"),
                    alt.Chart(f).mark_line(color=CHART["median"], strokeDash=[7, 4], strokeWidth=2.5)
                    .encode(x=x, y=y("median"), tooltip=tip)]
     top = max([seen.value.max(), pace] + [r[3] for r in c["forecast"]]) * 1.08
@@ -212,8 +221,8 @@ def chart(c):
     layers += [alt.Chart(seen).mark_line(color=CHART["seen"], strokeWidth=2.5).encode(
                    x=x, y=y("value"), tooltip=[alt.Tooltip("date:T", format="%d %b %H:00", title="hour"),
                                                alt.Tooltip("value:Q", format=",.0f", title="failed logins")]),
-               alt.Chart(mark).mark_rule(color="#6b7a93").encode(x=x),
-               alt.Chart(mark).mark_text(color="#d5ddea", align="left", dx=7, dy=8, fontSize=12)
+               alt.Chart(mark).mark_rule(color="#666666", strokeDash=[2, 3]).encode(x=x),
+               alt.Chart(mark).mark_text(color="#d0d0d0", align="left", dx=7, dy=8, fontSize=10, font=CHART["font"])
                .encode(x=x, y=y("value"), text="text:N")]
     return (alt.layer(*layers).properties(height=170, background="transparent",
                                           padding={"left": 0, "right": 0, "top": 4, "bottom": 2})
@@ -228,12 +237,13 @@ def chart_axis(c):
 
 
 def stands_out(c):
-    facts, rows = c["facts"], []
+    facts, rows = c["facts"], []  # each: figure, sentence, emphasis ("hot", "" or "dim": see Emphasis in look.py)
     if c["pace"]:
-        rows.append((f"x{risk.times(c['pace'])} in 2 h", "Attempts in the last 2 hours against the 2 hours before."))
+        rows.append((f"x{risk.times(c['pace'])} in 2 h", "Attempts in the last 2 hours against the 2 hours before.",
+                     "" if c["pace"] >= 2 else "dim"))
     ips = facts["distinct_ips"]
     rows.append((risk.count(ips, "source"), "Distinct addresses in this network over 24 h"
-                 + (": a distributed campaign." if ips >= 5 else ".")))
+                 + (": a distributed campaign." if ips >= 5 else "."), "" if ips >= 5 else "dim"))
     known = c["known_logins"]
     if c["compromise"]:
         text = "A login got through after failed attempts: check it before anything else."
@@ -241,9 +251,9 @@ def stands_out(c):
         text = "Logins from this network were accepted before: a block could lock out a real user."
     else:
         text = "No login from this network was ever accepted: a block cuts nobody we know."
-    rows.append((risk.count(known, "known login"), text))
-    body = "".join(f'<div class="fact"><b class="num">{escape(n)}</b><p>{escape(t)}</p></div>' for n, t in rows)
-    return block(f'<p class="eyebrow">What stands out</p>{body}', "panel stands")
+    rows.append((risk.count(known, "known login"), text, "hot" if c["compromise"] else "" if known else "dim"))
+    body = "".join(f'<div class="fact"><b class="num {k}">{escape(n)}</b><p>{escape(t)}</p></div>' for n, t, k in rows)
+    return block(f'{label("What stands out", "scan-search")}{body}', "panel stands")
 
 
 def trust(c, s):
@@ -259,7 +269,7 @@ def trust(c, s):
         text = (f"Held-out backtest of {risk.count(round(s['held_out_hours'] / 24), 'day')}: {s['caught']:,} of "
                 f"{s['at_risk']:,} at-risk windows caught, {risk.count(s['false_alarms'], 'false alarm')}. The simple "
                 f"rule: {s['caught_simple']:,} caught, {risk.count(s['false_alarms_simple'], 'false alarm')}.")
-    return block(f'<p class="eyebrow">Can I trust this alert?</p><h3>{escape(title)}</h3>'
+    return block(f'{label("Can I trust this alert?", "badge-check")}<h3>{escape(title)}</h3>'
                  f'<p class="body">{escape(text)}</p>', "panel")
 
 
@@ -272,7 +282,7 @@ def this_run(incident, url):
     link = (f'<a href="{escape(url)}" target="_blank" rel="noopener">Open the Langfuse trace</a>' if url
             else "No trace recorded.")
     text = f"{who}. Latency {incident['seconds']:.1f} s, {cost}, critic {critic}."
-    return block(f'<p class="body"><b>This run.</b> {escape(text)}<br>{link}</p>', "panel")
+    return block(f'{label("This run", "cpu")}<p class="body" style="margin-top:8px"> {escape(text)}<br>{link}</p>', "panel")
 
 
 def calm(title, text):
@@ -280,7 +290,7 @@ def calm(title, text):
 
 
 def unreadable(error):
-    return block('<span class="dot"></span><div><p class="eyebrow">This is not an all-clear</p>'
+    return block(f'<span class="dot"></span><div><p class="eyebrow">{icon("triangle-alert")}This is not an all-clear</p>'
                  "<h1>The forecast could not be read, so this screen cannot tell whether a network is at risk</h1>"
                  f"<p>{escape(error)}</p></div>", "banner")
 

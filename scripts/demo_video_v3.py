@@ -5,6 +5,9 @@ recordings in at the times printed by the script (and listed in the .srt).
 Usage (repo root, CLICKHOUSE_* env vars set, read-only):
     python scripts/demo_video_v3.py --out video/soc_demo_v3.mp4 [--voice "Microsoft Zira Desktop"] [--no-audio]
     python scripts/demo_video_v3.py --out video/x.mp4 --preview 3,20,40   # PNG stills, no encoding
+    python scripts/demo_video_v3.py --out video/x.mp4 --screens <dir> [--screens-map scripts/demo_video_v3_screens.json]
+        # real screen captures (PNG/JPG in <dir>) replace the placeholder cards, with a slow pan/zoom and crossfades;
+        # the map may also rewrite narration lines so they match the captured trace
 
 Writes next to the MP4: <name>.srt (subtitles), <name>_narration.txt (narration and cut points), <name>.wav.
 Reuses the style and helpers of demo_video.py (v2), which it does not modify.
@@ -385,6 +388,97 @@ def s_close(fig, t, dur, d):
          ha="center", alpha=fade(t, 3.5))
 
 
+
+# ---------------------------------------------------------------- real screens (--screens)
+
+SCREENS = {}  # scene key -> list of stills, filled from the map by main() when --screens is given
+SCR_Y0, SCR_Y1 = 0.09, 0.925  # image band between the subtitles and the caption
+XF = 0.7  # crossfade seconds between two stills
+_IMG = {}
+
+
+def _img(path, masks=()):
+    """The capture, with optional masks (x0, y0, x1, y1) filled with the colour just left of them (mouse cursor)."""
+    from PIL import Image, ImageDraw
+    k = (path, tuple(map(tuple, masks)))
+    if k not in _IMG:
+        im = Image.open(path).convert("RGB")
+        dr = ImageDraw.Draw(im)
+        for x0, y0, x1, y1 in masks:
+            dr.rectangle([x0, y0, x1, y1], fill=im.getpixel((max(0, x0 - 4), y0)))
+        _IMG[k] = im
+    return _IMG[k]
+
+
+def _still_frame(st, u):
+    """One still at progress u (0..1): its crop eased from 'from' to 'to', fitted in the band (no upscale past
+    max_scale), on the background colour. Returns the RGB array and the mapping source px -> band px."""
+    from PIL import Image
+    aw, ah = W, int(round(H * (SCR_Y1 - SCR_Y0)))
+    im = _img(st["path"], st.get("mask", []))
+    a, b = st.get("from") or [0, 0, im.width, im.height], st.get("to") or st.get("from") or [0, 0, im.width, im.height]
+    e = ease(u) if st.get("ease", True) else u
+    r = [a[i] + (b[i] - a[i]) * e for i in range(4)]
+    rw, rh = r[2] - r[0], r[3] - r[1]
+    sc = min(aw * 0.94 / rw, ah * 0.94 / rh, st.get("max_scale", 3.0))
+    w, h = max(2, int(round(rw * sc))), max(2, int(round(rh * sc)))
+    tile = im.transform((w, h), Image.EXTENT, tuple(r), resample=Image.BICUBIC)
+    bg = tuple(int(BG[i:i + 2], 16) for i in (1, 3, 5))
+    canvas = Image.new("RGB", (aw, ah), bg)
+    ox, oy = (aw - w) // 2, (ah - h) // 2
+    canvas.paste(tile, (ox, oy))
+    return np.asarray(canvas), (r, sc, ox, oy)
+
+
+def s_screens(fig, t, dur, d, stills):
+    n = len(stills)
+    seg = dur / n
+    i = min(int(t // seg), n - 1)
+    u = (t - i * seg) / seg
+    frame, (r, sc, ox, oy) = _still_frame(stills[i], u)
+    tail = (i + 1) * seg - t
+    if i < n - 1 and tail < XF:  # crossfade into the next still
+        k = 1 - tail / XF
+        nxt, _ = _still_frame(stills[i + 1], 0.0)
+        frame = (frame * (1 - k) + nxt * k).astype(np.uint8)
+    else:
+        k = 0.0
+    ax = fig.add_axes([0, SCR_Y0, 1, SCR_Y1 - SCR_Y0])
+    ax.imshow(frame, interpolation="none")
+    ax.set_xlim(0, frame.shape[1])
+    ax.set_ylim(frame.shape[0], 0)
+    ax.axis("off")
+    st = stills[i]
+    if st.get("box"):
+        x0, y0, x1, y1 = st["box"]
+        ba = fade(u * seg, seg * 0.2, 0.6) * (1 - k)
+        if ba > 0:
+            ax.add_patch(FancyBboxPatch((ox + (x0 - r[0]) * sc, oy + (y0 - r[1]) * sc), (x1 - x0) * sc,
+                                        (y1 - y0) * sc, boxstyle="round,pad=4,rounding_size=8", fill=False,
+                                        edgecolor=WATCH, linewidth=4, alpha=ba))
+    cap = st.get("caption")
+    if cap:
+        ca = fade(u * seg, 0.15) * (1 - k) if i else fade(t, 0.2) * (1 - k)
+        if i and u * seg < 0.5:  # caption of the new still fades in after the crossfade
+            ca = fade(u * seg, 0.0, 0.5)
+        text(fig, 0.03, 0.962, cap, size=26, weight="bold", color=FG, alpha=ca, va="center")
+    if st.get("source"):
+        text(fig, 0.97, 0.962, st["source"], size=18, color=MUTED, ha="right", va="center", alpha=fade(t, 0.2))
+
+
+def load_screens(folder, map_path):
+    import json
+    m = json.loads(pathlib.Path(map_path).read_text(encoding="utf-8"))
+    folder = pathlib.Path(folder)
+    for key, stills in m.get("scenes", {}).items():
+        for st in stills:
+            st["path"] = str(folder / st["image"])
+            if not pathlib.Path(st["path"]).exists():
+                raise SystemExit(f"missing screen {st['path']}")
+        SCREENS[key] = stills
+    return m.get("narration", {})
+
+
 SCENE_FN = {"oncall": s_oncall, "trace": s_trace, "critic": s_critic, "data": s_data, "forecast": s_forecast,
             "choices": s_choices, "approve": s_approve, "audit": s_audit, "backtest": s_backtest, "close": s_close}
 
@@ -458,10 +552,10 @@ def srt_time(s):
 
 # ---------------------------------------------------------------- render
 
-def plan(audio_paths, wpm=150):
+def plan(audio_paths, narration=None, wpm=150):
     """(key, narration, duration, speech seconds) per scene."""
     out = []
-    for i, (key, narr) in enumerate(NARRATION):
+    for i, (key, narr) in enumerate(narration or NARRATION):
         if audio_paths:
             prm, frames = wav_info(audio_paths[i])
             speech = prm.nframes / prm.framerate
@@ -474,7 +568,10 @@ def plan(audio_paths, wpm=150):
 def draw(fig, key, t, dur, d, cues):
     fig.clf()
     fig.patches.clear()
-    SCENE_FN[key](fig, t, dur, d)
+    if key in SCREENS:
+        s_screens(fig, t, dur, d, SCREENS[key])
+    else:
+        SCENE_FN[key](fig, t, dur, d)
     for c0, c1, s in cues:
         if c0 <= t < c1:
             fig.add_artist(Rectangle((0, 0), 1, 0.09, transform=fig.transFigure, color="#000000", alpha=0.72,
@@ -493,13 +590,25 @@ def main():
     ap.add_argument("--voice", default="Microsoft Zira Desktop")
     ap.add_argument("--no-audio", action="store_true")
     ap.add_argument("--preview", default=None, help="comma-separated times in seconds: write PNG stills instead")
+    ap.add_argument("--screens", default=None, help="folder of real screen captures replacing the placeholder cards")
+    ap.add_argument("--screens-map", default=str(pathlib.Path(__file__).with_name("demo_video_v3_screens.json")),
+                    help="JSON: scenes -> stills (image, from/to crop, box, caption), narration -> [[old, new]]")
     a = ap.parse_args()
     out = pathlib.Path(a.out).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     d = load(data.client())
     work = pathlib.Path(tempfile.mkdtemp(prefix="v3_", dir=out.parent))
-    audio = None if a.no_audio else tts([n for _, n in NARRATION], work, a.voice)
-    scenes = plan(audio)
+    narration = list(NARRATION)
+    if a.screens:
+        repl = load_screens(a.screens, a.screens_map)
+        for j, (key, narr) in enumerate(narration):
+            for old, new in repl.get(key, []):
+                if old not in narr:
+                    raise SystemExit(f"narration of {key}: {old!r} not found")
+                narr = narr.replace(old, new)
+            narration[j] = (key, narr)
+    audio = None if a.no_audio else tts([n for _, n in narration], work, a.voice)
+    scenes = plan(audio, narration)
     spans = timeline([s[2] for s in scenes])
     cues_by = [subtitle_cues(n, PAD, sp) for (_, n, _, sp) in scenes]
     total = spans[-1][1]
@@ -508,7 +617,8 @@ def main():
     lines, srt, k = [], [], 1
     for (key, narr, dur, _), (t0, t1), cues in zip(scenes, spans, cues_by):
         tag = f"  [PLACEHOLDER: cut in '{PLACEHOLDERS[key]}' recording from {t0:.1f} s to {t1:.1f} s]" \
-            if key in PLACEHOLDERS else ""
+            if key in PLACEHOLDERS and key not in SCREENS else (f"  [real screens: {len(SCREENS[key])} stills]"
+                                                                 if key in SCREENS else "")
         lines.append(f"{srt_time(t0)[:-4]} - {srt_time(t1)[:-4]}  ({dur:.1f} s)  {key}{tag}\n{narr}\n")
         for c0, c1, s in cues:
             srt.append(f"{k}\n{srt_time(t0 + c0)} --> {srt_time(t0 + c1)}\n{s}\n")
@@ -525,7 +635,7 @@ def main():
             for (key, _, dur, _), (t0, t1), cues in zip(scenes, spans, cues_by):
                 if g < t1:
                     draw(fig, key, g - t0, dur, d, cues)
-                    fig.savefig(out.parent / f"v3_preview_{g:05.1f}s_{key}.png", dpi=DPI)
+                    fig.savefig(out.parent / f"v3{'_real' if a.screens else ''}_preview_{g:05.1f}s_{key}.png", dpi=DPI)
                     break
         plt.close(fig)
         return

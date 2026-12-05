@@ -42,7 +42,7 @@ def banner(at):
 
 
 def button(at, label):
-    return [b for b in at.sidebar.button if b.label == label][0]
+    return [b for b in at.button if b.label == label][0]  # sidebar and modal
 
 
 assert simulate.loaded(c) == 0, "simulated lines already loaded: run `python -m soc.simulate --reset` first"
@@ -52,10 +52,12 @@ try:
     at.session_state["view"] = "Agent replay"  # the view that offers the agents' pass
     at.run()
     assert not at.exception, at.exception
+    button(at, "Simulate attack").click().run()  # the form is a modal; it stays open until dismissed
+    assert not at.exception, at.exception
     assert not banner(at) and not button(at, "Inject attack").disabled and button(at, "Reset").disabled
     print("clean state, no banner: ok")
 
-    at.sidebar.selectbox(key="demo_scenario").set_value(SCENARIO)
+    at.selectbox(key="demo_scenario").set_value(SCENARIO)
     t = time.perf_counter()
     button(at, "Inject attack").click().run()
     assert not at.exception, at.exception
