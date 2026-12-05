@@ -62,8 +62,11 @@ streamlit run app.py                                           # console only; s
 python checks/test_soc.py                                      # offline test: synthetic data, no keys, no tokens
 ```
 
-`--fixture` replaces ClickHouse with synthetic data (shown as such everywhere). `MISTRAL_MOCK=1` replaces the
-agents with fixed rules, for tests.
+The console works on ClickHouse. For tests only: `--fixture` (or `SOC_FIXTURE=1` for the console) uses synthetic
+data, shown as such, and `MISTRAL_MOCK=1` replaces the agents with fixed rules.
+
+Tabs: **Triage** (queue and the selected incident: figures, chart, three reasons, the rule, approve or reject),
+**Activity** (each agent step), **Forecast lab**.
 
 The harness (`soc/agents/run.py`) walks through the origins of `ssh_forecasts` hour by hour. It does not forecast:
 the levels are B's. Each hour, in code:
