@@ -42,6 +42,39 @@ Where the keys come from:
 - Demo: `streamlit run app.py`; headless test: `python checks/test_app.py`
 - Agent without Mistral (mock answer, shown as such in the UI): `MISTRAL_MOCK=1` (PowerShell: `$env:MISTRAL_MOCK = "1"`)
 
+## SOC on-call agents (SSH logs)
+
+- Run as a service (console plus harness loop): `python scripts/serve.py --fixture` (drop `--fixture` for
+  ClickHouse). It processes new hours as they arrive, otherwise starts the replay window again; incidents and
+  decisions are kept across restarts. Local only (localhost).
+- Replay without the real data: `python scripts/replay.py --fixture --ticks 3` (synthetic series)
+- Replay on ClickHouse (needs hourly `net:*` series and `ssh_events`): `python scripts/replay.py`
+- Console: `streamlit run app.py`, tab "SOC console": start and stop the harness, watch each agent step,
+  approve or reject incidents. The tab "Forecast lab" keeps data, backtest and forecast.
+- Tokens: the agents always run on Mistral (`MISTRAL_MOCK=1` is only for tests and for machines without a key).
+  Runs use low reasoning effort, a token budget (`--token-budget`, per 24 h as a service), a disk cache for identical requests, and
+  skip the critic when the proposal is already `monitor`. `checks/models.py` and `checks/check_all.py` call Mistral.
+
+A deterministic trigger runs first; then `hack/soc.py`: data and forecast agents (no LLM), orchestrator
+(function calling), critic (can only downgrade), drafter. Actions: `monitor`, `rate_limit`, `block`. Nothing is
+executed. Each incident is one Langfuse trace, with scores `critic_downgraded`, `escalation_correct` and
+`human_validation`.
+
+### Budgets (the log never ends)
+
+A budget may cut the work, never the visibility: what is not analysed is listed in the console with its reason.
+
+| Stage | Bound |
+| --- | --- |
+| Data read | last `SOC_HISTORY_HOURS` (504), only recently active networks |
+| Triage | P1 possible compromise (accepted login after failures): always analysed. P2 forecast escalation. P3 over `SOC_MAX_FORECASTS` (50) per hour: listed |
+| Tokens | `SOC_TOKEN_BUDGET` per 24 h, `SOC_P1_RESERVE` (20%) kept for P1 |
+| Context per call | tool result 750, case file 400, critic and drafter 2000 (estimated tokens); evidence fields never trimmed |
+| Reply | orchestrator and critic 2000, drafter 1500 (reasoning included); a cut-off reply is an error |
+| Memory | case file: last 3 incidents of the network with the analyst's decisions |
+
+Recommended for the data side: a TTL on `ssh_events` (e.g. 30 days), hourly `series` kept longer.
+
 ## Building blocks (`hack/`)
 
 | Module | Role |

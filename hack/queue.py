@@ -1,0 +1,108 @@
+"""Incident queue on disk. The replay writes the queue, the UI writes the decisions: one writer per file."""
+import json
+import os
+import pathlib
+import time
+
+DIR = pathlib.Path(os.getenv("SOC_QUEUE_DIR") or pathlib.Path(__file__).resolve().parents[1] / "data" / "soc")
+
+
+def _read(name, empty):
+    p = DIR / name
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else empty
+
+
+def _write(name, value):
+    DIR.mkdir(parents=True, exist_ok=True)
+    _replace(DIR / name, json.dumps(value, indent=1))
+
+
+def _replace(path, text):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def incidents():
+    return _read("queue.json", [])
+
+
+def reset():
+    _write("queue.json", [])
+    _write("decisions.json", {})
+    (DIR / "events.jsonl").unlink(missing_ok=True)
+
+
+def emit(kind, **fields):
+    """Append one event of the agent loop; the UI reads this log while the harness runs."""
+    DIR.mkdir(parents=True, exist_ok=True)
+    with open(DIR / "events.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"kind": kind, "at": time.time(), **fields}, default=str) + "\n")
+
+
+def start_log(kind, **fields):
+    """New run: the event log starts again; incidents and decisions are left alone."""
+    (DIR / "events.jsonl").unlink(missing_ok=True)
+    emit(kind, **fields)
+
+
+def trim(keep=600):
+    """Bound the log of a long-running service, keeping its first line (the run description)."""
+    p = DIR / "events.jsonl"
+    lines = p.read_text(encoding="utf-8").splitlines(True) if p.exists() else []
+    if len(lines) > keep + 1:
+        _replace(p, "".join(lines[:1] + lines[-keep:]))
+
+
+def events():
+    p = DIR / "events.jsonl"
+    out = []
+    for line in p.read_text(encoding="utf-8").splitlines() if p.exists() else []:
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:  # line still being written
+            pass
+    return out
+
+
+def add(incident, keep_decided=50):
+    items, done = incidents() + [incident], decisions()
+    old = [i["id"] for i in items if i["id"] in done][:-keep_decided]  # waiting incidents are never dropped
+    _write("queue.json", [i for i in items if i["id"] not in old])
+
+
+def pending():
+    done = decisions()
+    return [i for i in incidents() if i["id"] not in done]
+
+
+def case_file(net, before, last=3):
+    """What happened before on this network, one line per incident, with the analyst's decision. Bounded."""
+    done, lines = decisions(), []
+    for i in sorted((i for i in incidents() if i["net"] == net and i["t"] < before), key=lambda i: i["t"])[-last:]:
+        d = done.get(i["id"])
+        verdict = "not decided yet" if d is None else "approved" if d["approved"] else "rejected"
+        comment = f': "{d["comment"][:100]}"' if d and d.get("comment") else ""
+        lines.append(f"{i['t'][5:16]} {i.get('priority', 'P2')} {i['action']}, analyst: {verdict}{comment}")
+    return lines
+
+
+def spent_today():
+    """Mistral tokens spent by the service in the current 24 h window; survives restarts and reset()."""
+    s = _read("spend.json", None)
+    return s["tokens"] if s and time.time() - s["since"] < 86400 else 0
+
+
+def add_spend(tokens):
+    s = _read("spend.json", None)
+    if not s or time.time() - s["since"] >= 86400:
+        s = {"since": time.time(), "tokens": 0}
+    _write("spend.json", {**s, "tokens": s["tokens"] + tokens})
+
+
+def decisions():
+    return _read("decisions.json", {})
+
+
+def decide(incident_id, approved, logged, comment=""):
+    _write("decisions.json", {**decisions(), incident_id: {"approved": approved, "logged": logged, "comment": comment}})

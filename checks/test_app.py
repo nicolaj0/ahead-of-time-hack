@@ -1,18 +1,55 @@
 """Headless UI test: python checks/test_app.py"""
 import os
+import pathlib
+import tempfile
+import time
 
 os.environ.setdefault("MISTRAL_MOCK", "1")
+os.environ["SOC_QUEUE_DIR"] = tempfile.mkdtemp()  # never touch the real queue
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
-at = AppTest.from_file("../app.py", default_timeout=300).run()
+APP = str(pathlib.Path(__file__).resolve().parents[1] / "app.py")
+
+
+def passed(at):
+    return any("results" in s.value for s in at.subheader)
+
+
+def button(at, label):
+    return [b for b in at.button if label in b.label][0]
+
+
+# SOC console: start the service on synthetic data, wait for one pass, approve an incident, stop it
+at = AppTest.from_file(APP, default_timeout=300).run()
 assert not at.exception, at.exception
-print("sections:", [h.value for h in at.header])
-print("metrics:", [(m.label, m.value) for m in at.metric])
-at.button[0].click().run()
+at.sidebar.slider[0].set_value(3)  # a short pass
+at.sidebar.slider[1].set_value(0)  # no pause between hours
+button(at, "Start").click().run()
 assert not at.exception, at.exception
-print("proposal:", at.subheader[0].value)
-approve = [b for b in at.button if "Approve" in b.label][0]
-approve.click().run()
+for _ in range(120):
+    if passed(at):
+        break
+    time.sleep(2)
+    at.run()
+    assert not at.exception, at.exception
+print("console:", [(m.label, m.value) for m in at.metric])
+print("subheaders:", [s.value for s in at.subheader])
+assert passed(at), [c.value for c in at.code]
+button(at, "Approve").click().run()
 assert not at.exception, at.exception
-print("decision:", [s.value for s in at.success] or [i.value for i in at.info])
+print("decision:", [s.value for s in at.success])
+assert at.success
+
+button(at, "Stop").click().run()
+assert not at.exception, at.exception
+assert [m.value for m in at.metric if m.label == "Service"] == ["Stopped"]
+
+# Forecast lab
+lab = AppTest.from_file(APP, default_timeout=300)
+lab.session_state["tab"] = "Forecast lab"
+lab.run()
+assert not lab.exception, lab.exception
+print("sections:", [h.value for h in lab.header])
+print("metrics:", [(m.label, m.value) for m in lab.metric if "MAE" in m.label])
+assert any("Backtest" in h.value for h in lab.header)
 print("OK")
