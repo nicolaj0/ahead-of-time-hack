@@ -63,7 +63,11 @@ def check_clickhouse():
 
 
 def check_langfuse():
-    from langfuse import get_client, observe
+    from langfuse import get_client, observe, propagate_attributes
+
+    def who():  # same as hack.agent.who(), without importing the package from checks/
+        user = os.getenv("LANGFUSE_USER", "").strip()
+        return {"user_id": user, "tags": [user]} if user else {}
 
     need("LANGFUSE_PUBLIC_KEY"), need("LANGFUSE_SECRET_KEY")
     lf = get_client()
@@ -72,11 +76,13 @@ def check_langfuse():
 
     @observe(name="check-hackathon")
     def ping():
-        return "pong"
+        with propagate_attributes(**who()):
+            return "pong"
 
     ping()
     lf.flush()
-    return "auth OK, trace \"check-hackathon\" sent"
+    user = who().get("user_id")
+    return f"auth OK, trace \"check-hackathon\" sent" + (f" as {user}" if user else " (LANGFUSE_USER not set)")
 
 
 CHECKS = {"timestral": check_timestral, "mistral": check_mistral,

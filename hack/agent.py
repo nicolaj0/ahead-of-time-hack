@@ -4,7 +4,7 @@ import functools
 import json
 import os
 
-from langfuse import get_client, observe
+from langfuse import get_client, observe, propagate_attributes
 
 SYSTEM = """You are a decision-support agent. You are given the recent history of a time series, a probabilistic
 forecast (q10, median, q90) and the business context. Propose ONE concrete action, with dates and figures.
@@ -16,6 +16,12 @@ Answer only in JSON: {"action": str, "justification": str, "risk": str, "confide
 def mocked():
     """Mock mode: MISTRAL_MOCK=1, or no key. The UI shows it, so it is never mistaken for the real thing."""
     return os.getenv("MISTRAL_MOCK") == "1" or not os.getenv("MISTRAL_API_KEY")
+
+
+def who():
+    """Who ran this trace: LANGFUSE_USER from .env, as user_id and tag (shared keys, one name each)."""
+    user = os.getenv("LANGFUSE_USER", "").strip()
+    return {"user_id": user, "tags": [user]} if user else {}
 
 
 def summarize(history, fc, bt=None, lookback=28):
@@ -67,15 +73,16 @@ def _mock(facts):
 @observe(as_type="agent", name="agent-propose")
 def propose(context, history, fc, bt=None):
     """Agent proposal + Langfuse trace_id, to pass back to record_decision()."""
-    facts = summarize(history, fc, bt)
-    if mocked():
-        result = _mock(facts)
-    else:
-        raw = _ask_mistral([
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": f"Business context: {context}\n\nFacts:\n{json.dumps(facts, ensure_ascii=False)}"},
-        ])
-        result = json.loads(raw)
+    with propagate_attributes(**who()):
+        facts = summarize(history, fc, bt)
+        if mocked():
+            result = _mock(facts)
+        else:
+            raw = _ask_mistral([
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": f"Business context: {context}\n\nFacts:\n{json.dumps(facts, ensure_ascii=False)}"},
+            ])
+            result = json.loads(raw)
     result["mocked"] = mocked()
     try:
         result["trace_id"] = get_client().get_current_trace_id()

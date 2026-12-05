@@ -32,6 +32,7 @@ Where the keys come from:
 | `MISTRAL_API_KEY` | console.mistral.ai, API Keys |
 | `CLICKHOUSE_HOST`, `CLICKHOUSE_PASSWORD` | clickhouse.cloud, your service, Connect, HTTPS |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | cloud.langfuse.com, project Settings, API Keys |
+| `LANGFUSE_USER` | your own name: set as user_id and tag on each trace, to tell whose trace is whose |
 
 ## Commands
 
@@ -41,6 +42,11 @@ Where the keys come from:
 - Full chain on the command line: `python scripts/pipeline.py [series] [horizon]`
 - Demo: `streamlit run app.py`; headless test: `python checks/test_app.py`
 - Agent without Mistral (mock answer, shown as such in the UI): `MISTRAL_MOCK=1` (PowerShell: `$env:MISTRAL_MOCK = "1"`)
+
+## Project: SOC on-call agent (`soc/`)
+
+Forecast the escalation of SSH attack campaigns per network, then agents propose a response and a human
+approves. Data and forecast: see [soc/README.md](soc/README.md) (tables, commands, backtest results).
 
 ## Building blocks (`hack/`)
 
