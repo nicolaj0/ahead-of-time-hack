@@ -73,7 +73,7 @@ the levels are B's. Each hour, in code:
 
 | Priority | Rule | What happens |
 | --- | --- | --- |
-| P1 | accepted login in the last 6 h from a /24 with at least `SOC_P1_MIN_FAILED` (5) failed attempts in 24 h | agents, always; never left at `monitor` |
+| P1 | accepted login in the last 6 h from a /24 with at least `SOC_P1_MIN_FAILED` (5) failed attempts in 24 h | agents first, ignoring the backlog limit, while the budget allows; never left at `monitor`; the ticket gives checks to run by hand |
 | P2 | level `act`, campaign running | agents: `rate_limit` or `block` |
 | watch | level `watch` | listed in the console, no agent, no approval needed |
 
@@ -85,6 +85,9 @@ forecast steps), critic (can only downgrade), drafter (the firewall rule itself 
 `human_validation`. Nothing is executed, even after approval. Decisions are also written to `soc_decisions`,
 our only table.
 
+`rate_limit` gives a whole /24 about 10 new SSH connections an hour (not tested on a Linux host). One harness runs
+at a time; no run erases incidents or decisions, and a replayed pass does not reopen what was analysed.
+
 A full pass over the 164 origins with mock agents gives 190 `act` flags, 174 followed by an escalation and 16
 false alarms: the same figures as `ssh_backtests`.
 
@@ -95,7 +98,7 @@ A budget may cut the work, never the visibility: what is not analysed is listed 
 | Stage | Bound |
 | --- | --- |
 | Data read | per hour: that origin's forecasts, 24 h of events per incident, 72 h of history per ticket |
-| Tokens | `SOC_TOKEN_BUDGET` per 24 h of service, `SOC_P1_RESERVE` (20%) kept for P1 |
+| Tokens | `SOC_TOKEN_BUDGET` per 24 h; an incident starts only if `SOC_INCIDENT_TOKENS` (10000, or the largest seen) still fits, `SOC_P1_RESERVE` (20%) kept for P1. An estimate, not a hard cap on a running incident |
 | Analyst backlog | no new P2 incident while `--max-incidents` are waiting for a decision |
 | Context per call | tool result 750, case file 400, critic and drafter 2000 (estimated tokens); evidence fields never trimmed |
 | Reply | 6000 tokens per call as a safety stop (reasoning included); a cut-off reply is an error, not paid for twice |

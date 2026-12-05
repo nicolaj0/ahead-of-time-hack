@@ -16,10 +16,11 @@ HORIZON = 6
 # Closed action list, from cheapest to most disruptive. The order is what "downgrade" means.
 ACTIONS = {
     "monitor": {"price": "~0", "side_effect": "none", "rule": "(no rule: keep watching)"},
-    "rate_limit": {"price": "low", "side_effect": "slows down legitimate users of the network",
+    "rate_limit": {"price": "low",
+                   "side_effect": "the whole /24 gets about 10 new SSH connections an hour, legitimate users included",
                    "rule": "iptables -I INPUT -s {net} -p tcp --dport 22 -m conntrack --ctstate NEW "
-                           "-m hashlimit --hashlimit-above 4/min --hashlimit-mode srcip "
-                           "--hashlimit-name ssh_rl -j DROP"},
+                           "-m hashlimit --hashlimit-above 10/hour --hashlimit-burst 5 --hashlimit-mode srcip "
+                           "--hashlimit-srcmask 24 --hashlimit-name ssh_rl -j DROP"},
     "block": {"price": "high", "side_effect": "can lock out a legitimate network",
               "rule": "iptables -I INPUT -s {net} -p tcp --dport 22 -j DROP"},
 }
@@ -189,10 +190,17 @@ def drafter(net, action, proposal, review, facts, fc, usage, priority):
         out = _ask("drafter", DRAFTER, {"network": net, "priority": priority, "action": action,
                                        "reasons": proposal["reasons"], "critic_note": review["note"],
                                        "activity": facts, "forecast": fc}, usage)
-    alert = (f"CHECK THIS LOGIN FIRST: {facts['accepted_logins']} accepted login(s) from a network with failed "
-             "attempts.") if priority == "P1" else None
+    alert, checks = None, []
+    if priority == "P1":  # a firewall rule cannot undo a login: the analyst gets the checks to run by hand
+        alert = (f"CHECK THIS LOGIN FIRST: {facts['accepted_logins']} accepted login(s) from a network with failed "
+                 "attempts. The rule below does not contain a compromise: it leaves open sessions and stolen "
+                 "passwords as they are.")
+        prefix = net.rsplit(".", 1)[0].replace(".", "[.]")
+        checks = [f"last -i | grep '{prefix}[.]'            # who logged in from this network",
+                  f"ss -tnp state established dst {net}      # sessions still open",
+                  "# unknown user: loginctl terminate-user USER && usermod -L USER, then rotate its keys"]
     return {"headline": short(out.get("headline") or f"SSH activity from {net}", 80),
-            "risk": short(out.get("risk") or ACTIONS[action]["side_effect"], 120), "alert": alert,
+            "risk": short(out.get("risk") or ACTIONS[action]["side_effect"], 120), "alert": alert, "checks": checks,
             "rule": ACTIONS[action]["rule"].format(net=net)}
 
 

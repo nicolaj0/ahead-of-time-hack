@@ -104,7 +104,12 @@ def header(was_running):
         st.error("SYNTHETIC DATA (test mode)")
     for h in (holds["items"] if holds else []):
         if h["priority"] == "P1" and h["reason"] in URGENT:
-            st.error(f"POSSIBLE COMPROMISE NOT ANALYSED: {h['net']} ({h['reason']}). Check this login by hand.")
+            st.error(f"POSSIBLE COMPROMISE NOT ANALYSED: {h['net']} since {when(h.get('since', ''))} ({h['reason']}). "
+                     "Check this login by hand.")
+    outage = next((e for e in reversed(events) if e["kind"] in ("tick", "error") and
+                   (e["kind"] == "tick" or e["id"] == (run or {}).get("run_id"))), None)
+    if outage and outage["kind"] == "error":
+        st.error(outage["message"])
     if spent >= budget:
         st.warning("Token budget used up: alerts are listed under Not analysed. Raise SOC_TOKEN_BUDGET to continue.")
     if run and state == "Failed":
@@ -173,7 +178,10 @@ def detail(inc):
     st.altair_chart(chart(inc), width="stretch")
     st.markdown("\n".join(f"- {r}" for r in inc.get("reasons", [])))
     st.markdown(f"**Risk** ({inc['price']} cost): {inc.get('risk', inc['side_effect'])}")
+    if inc.get("checks"):
+        st.code("\n".join(inc["checks"]), language="bash")
     st.code(inc["rule"], language="bash")
+    st.caption(f"Effect of this rule: {inc['side_effect']}")
     note, yes, no = st.columns([4, 1, 1], vertical_alignment="bottom")
     comment = note.text_input("Comment", key=f"c-{inc['id']}", placeholder="Why (optional)", label_visibility="collapsed")
     for column, label, approved in ((yes, "Approve", True), (no, "Reject", False)):
@@ -212,7 +220,7 @@ def live_strip():
             st.caption("  ·  ".join(f"{a}: {result_of(steps[a])}" for a in AGENTS if a in steps) or "Calling the model…")
         return
     holds = last(events, "holds")
-    reasons = {h["reason"] for h in holds["items"]} if holds else set()
+    reasons = set(holds.get("now", [])) if holds else set()
     why = next((r for r in ("token budget reached", "agents paused after repeated failures",
                             "waiting for human decisions") if r in reasons), "no new alert to analyse")
     if end and end["kind"] == "error":
@@ -285,6 +293,10 @@ def activity():
         c2.metric("Escalation followed", end["caught"], help="At least the threshold of failed attempts in the next 6 h")
         c3.metric("False alarms", end["false_alarms"])
     started = {e["id"]: e for e in events if e["kind"] == "incident_started"}
+    run = harness.current() or {}
+    for e in events:
+        if e["kind"] == "error" and e["id"] == run.get("run_id"):
+            st.error(e["message"])
     rows = []
     for e in reversed(events):
         if e["kind"] in ("step", "error") and e["id"] in started:

@@ -25,7 +25,7 @@ from soc import observability  # noqa: E402
 from soc.agents import context, pipeline, queue, sources  # noqa: E402
 
 
-def service(*args, spent=None):
+def service(*args, spent=None, passes=1, decide=False):
     """Run the harness as a service on the fixture with mock agents until its first pass ends."""
     d = pathlib.Path(tempfile.mkdtemp())
     if spent is not None:
@@ -35,8 +35,12 @@ def service(*args, spent=None):
                          stdout=subprocess.DEVNULL)
     try:
         for _ in range(150):
-            time.sleep(1)
-            if (d / "events.jsonl").exists() and '"pass_finished"' in (d / "events.jsonl").read_text():
+            time.sleep(0.2)
+            log = (d / "events.jsonl").read_text() if (d / "events.jsonl").exists() else ""
+            if decide and '"pass_finished"' in log and not (d / "decisions.json").exists():
+                ids = [i["id"] for i in json.loads((d / "queue.json").read_text())]
+                (d / "decisions.json").write_text(json.dumps({i: {"approved": False, "comment": ""} for i in ids}))
+            if log.count('"pass_finished"') >= passes:
                 break
         else:
             raise AssertionError("no pass finished in time")
@@ -82,20 +86,41 @@ def sizes(calls):
 
 
 # Possible compromises are analysed even with only the reserved tokens left; the rest is listed, not hidden
-incidents, holds, events = service("--hours", "3", "--token-budget", "30000", spent=25000)
+incidents, holds, events = service("--hours", "3", "--token-budget", "30000", spent=19000)
 assert {i["net"] for i in incidents} == {sources.Fixture.WITH_LOGINS, sources.Fixture.LOW_AND_SLOW}, incidents
 assert all(i["priority"] == "P1" and i["action"] == "rate_limit" for i in incidents)
-assert all(i["alert"].startswith("CHECK THIS LOGIN FIRST") for i in incidents)
+assert all(i["alert"].startswith("CHECK THIS LOGIN FIRST") and i["checks"] for i in incidents)
 assert not next(i for i in incidents if i["net"] == sources.Fixture.LOW_AND_SLOW)["forecast"]  # no series, still seen
 assert any(h["net"] == sources.Fixture.ESCALATING and h["reason"] == "token budget reached" for h in holds)
 done = next(e for e in events if e["kind"] == "pass_finished")
 assert done["caught"] > 0 and done["false_alarms"] == 0, done
 print("priorities and reserve: ok")
 
-# With no tokens left nothing is analysed, and the analyst is told
-incidents, holds, _ = service("--hours", "2", "--token-budget", "30000", spent=30000)
-assert not incidents and any(h["priority"] == "P1" and h["reason"] == "token budget reached" for h in holds)
-print("exhausted budget is visible: ok")
+# A P1 only starts if a whole incident still fits in the budget
+incidents, holds, _ = service("--hours", "2", "--token-budget", "30000", spent=21000)
+assert not incidents, incidents
+
+# What could not be analysed stays listed after its signal is gone (the login of tick 1 expires after 6 h)
+incidents, _, events = service("--hours", "12", "--token-budget", "30000", spent=30000)
+final = [e for e in events if e["kind"] == "holds"][-1]
+assert not incidents and any(h["net"] == sources.Fixture.WITH_LOGINS and h["priority"] == "P1" for h in final["items"])
+print("exhausted budget stays visible: ok")
+
+# Replaying the window again does not reopen what the analyst already decided
+incidents, _, events = service("--hours", "3", passes=3, decide=True)
+first = next(e for e in events if e["kind"] == "pass_finished")["opened"]
+assert len(incidents) == first > 0 and [e for e in events if e["kind"] == "pass_finished"][-1]["opened"] == first
+print("no reopening on replay: ok")
+
+# A second harness on the same queue is refused
+queue.DIR = pathlib.Path(tempfile.mkdtemp())
+held = queue.lock()
+other = subprocess.run([sys.executable, "-m", "soc.agents.run", "--fixture", "--hours", "1"], cwd=ROOT, text=True,
+                       capture_output=True, env=dict(os.environ, MISTRAL_MOCK="1", SOC_QUEUE_DIR=str(queue.DIR)))
+assert held and other.returncode != 0 and "Another harness" in other.stderr, other.stderr
+held.close()
+queue.DIR = pathlib.Path(tempfile.mkdtemp())
+print("one harness at a time: ok")
 
 # Alert levels are B's rule; guardrails hold whatever the models say
 assert [sources.level_of(m, q, 100) for m, q in ((100, 300), (99, 100), (10, 99))] == ["act", "watch", "ok"]

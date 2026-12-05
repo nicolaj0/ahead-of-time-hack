@@ -31,7 +31,7 @@ p.add_argument("--hours", type=int, help="origins per pass (default: all)")
 p.add_argument("--sleep", type=float, default=0, help="seconds between hours of log time")
 p.add_argument("--max-incidents", type=int, default=5, help="one pass: incidents per run; service: waiting for a human")
 p.add_argument("--token-budget", type=int, default=int(os.getenv("SOC_TOKEN_BUDGET") or 30000),
-               help="Mistral tokens per run; as a service, per 24 h (restarts included)")
+               help="Mistral tokens per 24 h, over all runs")
 p.add_argument("--p1-reserve", type=float, default=float(os.getenv("SOC_P1_RESERVE") or 0.2),
                help="share of the token budget kept for possible compromises")
 p.add_argument("--cooldown", type=int, default=6, help="hours before the same network can reopen an incident")
@@ -39,22 +39,26 @@ p.add_argument("--run-id", help="set by the console to follow the run it started
 args = p.parse_args()
 signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))  # exit cleanly, so pending traces are flushed
 
+lock = queue.lock()  # held until this process ends
+if lock is None:
+    raise SystemExit("Another harness is already writing to this queue: stop it first (console, or soc.serve).")
 source = sources.Fixture() if args.fixture else sources.ClickHouse()
 run_id = args.run_id or f"replay-{uuid.uuid4().hex[:8]}"
 mode = "MOCK" if agent.mocked() else "Mistral"
 opened = failed = failures_in_a_row = 0
 paused_until = 0.0
 known_origins = None
-
-
-def tokens_used():
-    return queue.spent_today() if args.loop else observability.TOKENS
+analysed = {}  # network -> latest log hour analysed in this run: a replayed pass never reopens it
+missed = {}  # (network, priority) -> what could not be analysed in this run, until it is
+estimate = int(os.getenv("SOC_INCIDENT_TOKENS") or 10000)  # tokens set aside before an incident may start
+URGENT = ("token budget reached", "agents paused after repeated failures", "agents failed")
+NOT_ANALYSED = URGENT + ("waiting for human decisions", "incident cap reached")  # other reasons: already covered
 
 
 def hold_reason(priority):
     """Why no new incident may be analysed right now, or None. P1 ignores the backlog and uses the reserve."""
     limit = args.token_budget if priority == "P1" else args.token_budget * (1 - args.p1_reserve)
-    if tokens_used() >= limit:
+    if queue.spent_today() + estimate > limit:  # a whole incident must still fit
         return "token budget reached"
     if time.time() < paused_until:
         return "agents paused after repeated failures"
@@ -66,20 +70,22 @@ def hold_reason(priority):
         return "incident cap reached"
 
 
-def duplicate_reason(c, t, last):
+def duplicate_reason(c, t):
     """Why this candidate is already covered, or None."""
     if c["priority"] == "P1":  # each successful login is reported once; a newer one opens a new incident
         seen = any(i["net"] == c["net"] and i.get("login_at") == c["login_at"] for i in queue.incidents())
         return "this login is already reported" if seen else None
+    if any(i["net"] == c["net"] and i["t"] == t.isoformat() for i in queue.incidents()):
+        return "this hour is already analysed"
     if any(i["net"] == c["net"] for i in queue.pending()):
         return "already waiting for you"
-    if c["net"] in last and t - last[c["net"]] < pd.Timedelta(hours=args.cooldown):
-        return "cooldown after a recent incident"
+    if c["net"] in analysed and t < analysed[c["net"]] + pd.Timedelta(hours=args.cooldown):
+        return "analysed recently, or earlier in this run"
 
 
 def open_incident(c, t):
     """Run the agents on one candidate. Returns None on success, else the reason it was not analysed."""
-    global opened, failed, failures_in_a_row, paused_until
+    global opened, failed, failures_in_a_row, paused_until, estimate
     net, key = c["net"], f"{run_id}-{opened + failed + 1}"
     queue.emit("incident_started", id=key, net=net, t=t.isoformat(), priority=c["priority"])
     before = observability.TOKENS
@@ -96,7 +102,9 @@ def open_incident(c, t):
         print(f"  {t:%m-%d %H:00} {net}: {message}", flush=True)
         return "agents failed"
     finally:
-        queue.add_spend(observability.TOKENS - before)  # failed incidents spend tokens too
+        used = observability.TOKENS - before
+        estimate = max(estimate, used)
+        queue.add_spend(used)  # failed incidents spend tokens too
     opened, failures_in_a_row = opened + 1, 0
     truth = None if c["actual_6h"] is None else c["actual_6h"] >= c["threshold"]  # B's definition of at-risk
     if truth is not None and inc["trace_id"]:
@@ -131,7 +139,6 @@ def triage(t):
 
 def one_pass(ticks, number):
     caught = false_alarms = 0  # over every `act` flag of the pass, as B counts them
-    last = {}
     for k, t in enumerate(ticks, 1):
         candidates, watch = triage(t)
         for c in candidates:
@@ -140,16 +147,26 @@ def one_pass(ticks, number):
                     caught, false_alarms + 1)
         queue.emit("tick", k=k, total=len(ticks), number=number, t=t.isoformat(),
                    flagged=[f"{c['priority']} {c['net']}" for c in candidates][:8], n_flagged=len(candidates),
-                   n_watch=len(watch), watch=watch[:30], tokens=tokens_used(), budget=args.token_budget)
-        held = []
+                   n_watch=len(watch), watch=watch[:30], tokens=queue.spent_today(), budget=args.token_budget)
+        now = []
         for c in candidates:
-            reason = duplicate_reason(c, t, last) or hold_reason(c["priority"]) or open_incident(c, t)
+            reason = duplicate_reason(c, t) or hold_reason(c["priority"]) or open_incident(c, t)
+            key = (c["net"], c["priority"])
             if reason:
-                held.append({"net": c["net"], "priority": c["priority"], "reason": reason, "last_6h": c["last_6h"]})
+                now.append(reason)
             else:
-                last[c["net"]] = t
-        # always emitted, even empty: what was not analysed is never hidden (the list is capped, the count is not)
-        queue.emit("holds", t=t.isoformat(), total=len(held), items=held[:30])
+                analysed[c["net"]] = t
+            if reason in NOT_ANALYSED:
+                first = missed.get(key, {}).get("since", t.isoformat())
+                missed[key] = {"net": c["net"], "priority": c["priority"], "reason": reason, "since": first,
+                               "latest": t.isoformat(), "last_6h": c["last_6h"]}
+            else:
+                missed.pop(key, None)  # analysed now, or covered by an incident the analyst has
+        items = sorted(missed.values(), key=lambda h: (h["priority"], h["since"]))
+        # cumulative over the run, so nothing scrolls away (the list is capped, the count and P1 entries are not)
+        keep = [h for h in items if h["priority"] == "P1"]
+        keep += [h for h in items if h["priority"] != "P1"][:max(0, 30 - len(keep))]
+        queue.emit("holds", t=t.isoformat(), total=len(items), items=keep, now=sorted(set(now)))
         time.sleep(args.sleep)
     print(f"Pass {number}: {caught + false_alarms} `act` flags, escalation followed for {caught}, "
           f"false alarms {false_alarms}", flush=True)
@@ -182,8 +199,6 @@ while True:
     if not ticks:
         raise SystemExit("No forecast origin to replay in that window.")
     if number == 0:
-        if not args.loop:
-            queue.reset()  # a one-off run starts clean; the service keeps incidents and decisions
         queue.start_log("run_started", run_id=run_id, source=source.name, mode=mode, ticks=len(ticks), loop=args.loop)
         print(f"{run_id}: {len(ticks)} hours per pass from {ticks[0]:%Y-%m-%d %H:00}, source {source.name}, "
               f"agents {mode}" + (", running until stopped" if args.loop else ""), flush=True)
