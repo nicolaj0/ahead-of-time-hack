@@ -144,7 +144,8 @@ def no_answer(c, failure, live):
             st.rerun(scope="fragment")
         return
     status = harness.loop_status()
-    if live and (status.get("analysing") or {}).get("id") == c["id"]:
+    analysing = status.get("analysing") or {}
+    if analysing.get("id") == c["id"] and "steps" in analysing:  # a loop started by older code reports no steps
         st.fragment(at_work, run_every=1)(c["id"])
         return
     if not live:
@@ -168,9 +169,23 @@ def at_work(card_id):
 
 def feed():
     """What the live loop is doing, or did before it was stopped."""
+    st.html(look.section("Agent activity", "brain"))
     if trace := harness.loop_trace():
-        st.html(look.section("Agent activity", "brain"))
         st.html(view.activity(trace, harness.loop_running()))
+    else:
+        st.caption("Nothing recorded yet.")
+
+
+def loop_now():
+    """The live loop on the main screen, whether or not there is anything to analyse."""
+    live, run = harness.loop_running(), harness.loop_current() or {}
+    status, trace = harness.loop_status(), harness.loop_trace()
+    with st.container(key="live-line"):
+        st.html(view.live_strip(status, trace, live, run.get("interval", harness.LOOP_INTERVAL), time.time()))
+
+
+def show_loop(live):
+    st.fragment(loop_now, run_every=1 if live else None)()  # ticks every second without redrawing the screen
 
 
 def decision(c, live):
@@ -273,11 +288,13 @@ def screen(was_live):
     except (Exception, SystemExit) as e:
         title(0)
         st.html(view.unreadable(f"{type(e).__name__}: {str(e)[:200]}"))
+        show_loop(live)
         return
     if snap is None:
         title(0)
         st.html(view.calm("The live loop is paused", "Nothing has been read yet, so this is not an all-clear. "
                           "Start the loop in the sidebar to read the forecast."))
+        show_loop(live)
         return
     done = decisions(snap["run_id"], live)
     waiting = [c for c in snap["cards"] if c["id"] not in done]
@@ -293,6 +310,7 @@ def screen(was_live):
     title(len(waiting))
     st.html(view.header(len(waiting) + snap["more"] if waiting else 0, len(snap["watch"]), snap["quiet"],
                         " · ".join(badge)))
+    show_loop(live)
     if waiting:
         focus = next((c for c in waiting if c["id"] == st.session_state.get("oncall_focus")), waiting[0])
         with st.container(key="hero"):

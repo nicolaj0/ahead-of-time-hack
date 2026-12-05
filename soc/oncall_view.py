@@ -64,6 +64,43 @@ STYLE = """<style>
 .rec.trace li b {flex:0 0 96px; font-family:var(--mono); font-size:11px; font-weight:600; letter-spacing:.07em;
   text-transform:uppercase; color:var(--muted); padding-top:2px}
 .rec.trace li span {min-width:0; overflow-wrap:anywhere}
+.st-key-live-line {padding:0 2px; gap:0}
+.ls-row {display:flex; align-items:center; gap:12px; flex-wrap:wrap; min-width:0}
+.ls-row b {font-family:var(--mono); font-size:13px; letter-spacing:.05em; color:#fff; white-space:nowrap}
+.ls-detail {flex:1 1 180px; min-width:0; font-size:13px; color:var(--muted); white-space:nowrap; overflow:hidden;
+  text-overflow:ellipsis}
+.ls-chain {display:flex; align-items:center; gap:6px; flex-wrap:wrap}
+.link {width:18px; height:1px; background:var(--edge-2); text-decoration:none}
+.link.done {background:var(--dim)}
+@keyframes ls-flow {to {background-position:12px 0}}
+.link.flow {height:2px; background:repeating-linear-gradient(90deg, var(--amber) 0 6px, transparent 6px 12px);
+  animation:ls-flow 1s linear var(--d) infinite}
+@keyframes ls-pop {0% {transform:scale(1)} 40% {transform:scale(2.2); box-shadow:0 0 0 5px rgba(232,169,58,.35)}
+  100% {transform:scale(1)}}
+.node.pop i {animation:ls-pop .9s ease-out var(--in) 1 both}
+@keyframes ls-in {from {opacity:0; transform:translateY(7px)}}
+.ls-detail.fresh {animation:ls-in .45s ease-out var(--in) 1 both}
+.node {display:flex; align-items:center; gap:5px; font-family:var(--mono); font-size:10px; letter-spacing:.07em;
+  text-transform:uppercase; color:var(--faint)}
+.node i {width:6px; height:6px; border-radius:50%; border:1px solid currentColor}
+.node.done {color:var(--dim)}
+.node.done i {background:currentColor}
+.node.run {color:var(--amber)}
+@keyframes ls-pulse {50% {box-shadow:0 0 0 4px rgba(232,169,58,.3); transform:scale(1.25)}}
+.node.run i {background:currentColor; animation:ls-pulse 1s ease-in-out var(--d) infinite}
+.ls-bar {height:1px; margin-top:7px; background:var(--edge); overflow:hidden}
+.live-strip.aot, .st-key-live-line .aot {background:transparent; border:0; box-shadow:none; padding:0}
+.ls-bar i {display:block; height:100%; width:0}
+@keyframes ls-fill {from {width:0} to {width:100%}}
+.idle .ls-bar i {background:rgba(232,169,58,.6); animation:ls-fill var(--len) linear var(--d) forwards}
+@keyframes ls-sweep {from {transform:translateX(-100%)} to {transform:translateX(400%)}}
+.busy .ls-bar i {width:25%; background:linear-gradient(90deg, transparent, var(--amber), transparent);
+  animation:ls-sweep 1.6s linear var(--d) infinite}
+@keyframes ls-back {to {transform:rotate(-1turn)}}
+.ls-back {display:flex; margin-left:4px; font-size:13px; color:var(--faint)}
+.idle .ls-back, .busy .ls-back {color:var(--amber)}
+.idle .ls-back .ico, .busy .ls-back .ico {animation:ls-back 3s linear var(--d) infinite}
+@media (prefers-reduced-motion:reduce) {.live-strip * , .live-strip *::after {animation:none !important}}
 .feed {display:flex; flex-direction:column; gap:6px}
 .feed div {display:flex; gap:8px; font-size:12px; line-height:1.4; color:var(--dim)}
 .feed time {flex:none; font-family:var(--mono); font-size:10px; color:var(--faint); padding-top:2px}
@@ -174,14 +211,71 @@ def waiting(text):
                  f"<p>{escape(text)}</p><p>You can already choose a response or escalate.</p>", "rec none")
 
 
-def agent_trace(analysing, now):
-    """In place of the recommendation while the agents work on this network: who is at work, and what is in."""
-    done = {s["agent"]: s for s in analysing["steps"]}
-    running = analysing["running"]  # {agent: since}, in the order they began
-    pills = " → ".join(
+def agent_pills(analysing, now):
+    """The chain of agents: done, at work, or waiting. `analysing` may be None: all of them wait."""
+    done = {s["agent"]: s for s in (analysing or {}).get("steps", [])}
+    running = (analysing or {}).get("running", {})  # {agent: since}, in the order they began
+    return " → ".join(
         pill(f"{a} ✓ {done[a]['seconds']:.1f} s") if a in done else
         pill(f"{a} · {max(0, now - running[a]):.0f} s", "warn live") if a in running else pill(a, "quiet")
         for a in pipeline.AGENTS)
+
+
+def live_summary(status, trace, live, interval, now):
+    """The live loop in one line: (state, headline, detail). state: "off", "busy", "idle" or "error"."""
+    if not live:
+        return "off", "Paused", "nothing is read and no agent is working"
+    if analysing := status.get("analysing"):
+        if "steps" not in analysing:  # a loop started by older code
+            return "busy", f"Analysing {analysing['net']}", ""
+        current = list(analysing["running"])[-1:]
+        found = [f"{s['agent']}: {s['result']}" for s in analysing["steps"][-1:]]
+        doing = [f"{current[0]} at work, {max(0, now - analysing['started']):.0f} s"] if current else []
+        return "busy", f"Analysing {analysing['net']}", " · ".join(doing + found)
+    if status.get("error"):
+        return "error", "Cannot read the data", status["error"]
+    if "at" not in status:
+        return "idle", "Starting", "waiting for the first read"
+    age = max(0, now - status["at"])
+    detail = [f"next read in {interval - age:.0f} s" if age < interval else "reading now"]
+    if status.get("held"):
+        detail.append(f"{len(status['held'])} held back")
+    detail += [f"last: {e['text']}" for e in [e for e in trace if e["kind"] in ("done", "failed")][-1:]]
+    return "idle", "Watching", " · ".join(detail)
+
+
+def live_strip(status, trace, live, interval, now):
+    """The live loop on the screen at all times: a beacon, one line, the chain of agents and a bar under them.
+    It is redrawn every second, so each animation is started at the point of its cycle the clock says (--d):
+    otherwise it would jump back to its beginning at every redraw."""
+    state, head, detail = live_summary(status, trace, live, interval, now)
+    analysing = status.get("analysing") or {}
+    done, running = {s["agent"] for s in analysing.get("steps", [])}, analysing.get("running", {})
+    last = trace[-1] if trace and state == "busy" else {}
+    since = max(0, now - last.get("at", 0))  # how long ago the line last changed: what is new moves in once
+    watching = state == "idle"  # watching is the loop's first station, and where it rests
+    chain = (f'<span class="node {"run" if watching else "done" if state == "busy" else ""}"><i></i>'
+             f'{"watching" if watching else "watch"}</span>')
+    for a in pipeline.AGENTS:
+        kind = "done" if a in done else "run" if a in running else ""
+        chain += f'<u class="link {"flow" if kind == "run" else kind}"></u>'
+        pop = " pop" if last.get("kind") == "step" and last.get("agent") == a else ""
+        chain += f'<span class="node {kind}{pop}" style="--in:-{since:.2f}s"><i></i>{a}</span>'
+    age = max(0, now - status.get("at", now))
+    bar = {"idle": f"--len:{interval:g}s;--d:-{min(age, interval):.2f}s", "busy": f"--d:-{now % 1.6:.2f}s"}.get(state, "")
+    return block(
+        f'<div class="ls-row"><span class="ls-chain" style="--d:-{now % 1:.2f}s">{chain}'
+        f'<span class="ls-back" style="--d:-{now % 3:.2f}s">{icon("rotate-ccw")}</span></span>'
+        f'{"" if watching else f"<b>{escape(head)}</b>"}'
+        f'<span class="ls-detail{" fresh" if last else ""}" style="--in:-{since:.2f}s" title="{escape(detail)}">'
+        f'{escape(detail)}</span>'
+        '</div>'
+        f'<div class="ls-bar"><i style="{bar}"></i></div>', f"live-strip {state}")
+
+
+def agent_trace(analysing, now):
+    """In place of the recommendation while the agents work on this network: who is at work, and what is in."""
+    running, pills = analysing["running"], agent_pills(analysing, now)
     results = "".join(f"<li><b>{escape(s['agent'])}</b><span>{escape(s['result'])}</span></li>"
                       for s in analysing["steps"])
     current = list(running)[-1] if running else None
@@ -323,7 +417,7 @@ def this_run(incident, url):
     link = (f'<a href="{escape(url)}" target="_blank" rel="noopener">Open the Langfuse trace</a>' if url
             else "No trace recorded.")
     text = f"{who}. Latency {incident['seconds']:.1f} s, {cost}, critic {critic}."
-    return block(f'{label("This run", "cpu")}<p class="body" style="margin-top:8px"> {escape(text)}<br>{link}</p>', "panel")
+    return block(f'{label("This run", "brain")}<p class="body" style="margin-top:8px"> {escape(text)}<br>{link}</p>', "panel")
 
 
 def calm(title, text):
