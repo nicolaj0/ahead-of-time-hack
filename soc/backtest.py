@@ -2,6 +2,7 @@
 every forecast stored in ClickHouse.
 
 Usage: python -m soc.backtest [--horizon 6] [--held-out-days 7] [--threshold 100] [--every 1] [--model ...]
+       python -m soc.backtest --live-only   # only the live forecast (ssh_risk); no backtest, ssh_backtests untouched
 
 Backtest: for every origin hour in the held-out period, each network is forecast from its history up to that
 hour only (the model never sees what comes after), then compared with what really happened and with persistence
@@ -95,13 +96,21 @@ def rows(run_id, kind, model_name, m, end, horizon, q10, med, q90):
 COLS = ["run_id", "kind", "model", "network", "origin", "ts", "step", "q10", "median", "q90", "persistence", "actual"]
 
 
-def run(horizon=6, held_out_days=7, threshold=100.0, every=1, model_name=None, c=None):
+def run(horizon=6, held_out_days=7, threshold=100.0, every=1, model_name=None, c=None, live_only=False):
     c = c or data.client()
     for sql in DDL:
         c.command(sql)
+    if not live_only and c.query("SELECT count() FROM ssh_raw WHERE line_no >= 100000000").result_rows[0][0]:
+        # the reference metrics are computed on the real log only (see soc.simulate)
+        raise SystemExit("simulated lines are loaded: run `python -m soc.simulate --reset` first, or use --live-only")
     model = load_model(model_name)
     model_name = model_name or "mistralai/Timestral-28M"
     m = load_matrix(c)
+    if live_only:
+        live_id = f"live-{dt.datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
+        q10, med, q90 = predict(model, m, len(m), horizon)
+        c.insert("ssh_forecasts", rows(live_id, "live", model_name, m, len(m), horizon, q10, med, q90), column_names=COLS)
+        return dict(run_id=live_id, model=model_name, networks=m.shape[1], origin=m.index[-1], horizon=horizon)
     held = held_out_days * 24
     first, last = len(m) - held, len(m) - horizon  # origins whose whole horizon is known
     origins = list(range(first, last + 1, every))
@@ -154,8 +163,12 @@ def main():
     ap.add_argument("--threshold", type=float, default=100.0, help="failed attempts in the next horizon = at risk")
     ap.add_argument("--every", type=int, default=1, help="hours between two backtest origins")
     ap.add_argument("--model", default=None, help="default: TIMESTRAL_MODEL or mistralai/Timestral-28M")
+    ap.add_argument("--live-only", action="store_true", help="only the live forecast from the last hour (no backtest)")
     a = ap.parse_args()
-    r = run(a.horizon, a.held_out_days, a.threshold, a.every, a.model)
+    r = run(a.horizon, a.held_out_days, a.threshold, a.every, a.model, live_only=a.live_only)
+    if a.live_only:
+        print(f"live run {r['run_id']} | {r['model']} | {r['networks']} networks from {r['origin']}, {r['horizon']} h ahead")
+        return
     print(f"run {r['run_id']} | {r['model']} | {r['networks']} networks x {r['origins']} origins, {r['horizon']} h ahead")
     print(f"MAE {r['mae']:.2f} vs persistence {r['mae_persistence']:.2f} (gain {r['gain']:+.0%}) | "
           f"q10-q90 coverage {r['coverage_80']:.0%}")

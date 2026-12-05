@@ -49,7 +49,19 @@ the next 6 h total at least 100 failed attempts: 207 windows.
 | Timestral q90 >= threshold (`watch`) | 187 | 218 |
 | Persistence, last hour x 6 (baseline) | 182 | 107 |
 
-The `act` rule catches nearly as many windows as persistence with 85% fewer false alarms: that is the claim.
+Counted per campaign (`python -m soc.campaigns`, read-only): the 207 windows overlap and form 19 escalation
+episodes (consecutive at-risk hours of one network); false alarms are counted as episodes too (one page each).
+
+| Rule | Episodes caught | Caught at the first at-risk hour | False-alarm episodes |
+| --- | --- | --- | --- |
+| Timestral median (`act`) | 12 / 19 | 9 / 19 | 16 |
+| Timestral q90 (`watch`) | 13 / 19 | 13 / 19 | 65 |
+| Persistence (baseline) | 14 / 19 | 13 / 19 | 104 |
+
+The claim: the `act` rule pages the on-call 85% less often (16 false-alarm episodes vs 104), at the cost of
+2 missed campaigns out of 19 and later warnings on 4; the `watch` level catches as early as persistence with
+38% fewer false alarms. Threshold and rules were chosen while looking at this same held-out week: a fresh period
+would be needed for a clean estimate.
 Point accuracy is a tie (hourly MAE 5.10 vs 4.83 for persistence: bursty counts favour persistence), so we do
 not claim better MAE. Timestral-209M and a log scale were tried and did not help.
 
@@ -101,3 +113,28 @@ A budget may cut the work, never the visibility: what is not analysed is listed 
 | Reply | 6000 tokens per call as a safety stop (reasoning included); a cut-off reply is an error, not paid for twice |
 | Memory | case file: the last 3 incidents of the network with the analyst's decisions |
 
+## Live demo: simulated attacks (`soc.simulate`)
+
+The end of the real log is quiet (no `act` row). To show the whole chain reacting, inject a simulated attack after
+the end of the log (from Jan 7 2018 18:00), then reset:
+
+```bash
+python -m soc.simulate escalation   # 203.0.113.0/24, ramps to ~500 attempts/h over 8 h -> act
+python -m soc.simulate burst        # 198.51.100.0/24, one hour of 600 attempts then silence -> ok
+python -m soc.simulate distributed  # 192.0.2.0/24, 40 IPs, ~10 attempts/h -> watch
+python -m soc.simulate --reset      # remove every simulated line, back to the real log (checks the counts)
+```
+
+Each run (~5 s on CPU) appends real-format OpenSSH lines to `ssh_raw`, rebuilds `ssh_events` / `ssh_networks` /
+`ssh_hourly` with the ingest SQL (the grid now ends at the last simulated hour), writes a new live forecast only
+(`python -m soc.backtest --live-only`), and prints the injected network's row and the top 5 of `ssh_risk`.
+Options: `--start "2018-01-07 18:00" --hours N --seed 1`.
+
+- Simulated lines are always identifiable: `line_no >= 100000000`, hostname `SIMLAB` instead of `LabSZ`, and
+  attackers only in the RFC 5737 documentation ranges (203.0.113.0/24, 198.51.100.0/24, 192.0.2.0/24). These
+  networks are always selected and never take the place of a real one.
+- **Never mixed with the evidence.** The simulator never runs the backtest and never writes `ssh_backtests`.
+  **Do not run the full `python -m soc.backtest` while simulated data is loaded** (it refuses to): run
+  `python -m soc.simulate --reset` first. The backtest results above are computed on the real log only.
+- While a scenario is loaded, the live forecast starts from the last simulated hour, so real networks are forecast
+  after a few extra quiet hours and their levels can move slightly; `--reset` restores the original live forecast.

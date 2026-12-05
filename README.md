@@ -1,6 +1,8 @@
 # Ahead of Time: Mistral x ClickHouse hackathon starter
 
-Generic building blocks prepared before the event (no product code): load a time series into ClickHouse,
+`hack/`, `checks/` and `scripts/load_sample.py` are generic building blocks prepared before the event (no product
+code). The project itself, `soc/` (SOC on-call agent: data, forecast, backtest, attack simulator), was built on the
+day. The building blocks: load a time series into ClickHouse,
 forecast it with [Timestral](https://github.com/mistralai/timestral), backtest the forecast on data the model
 has never seen, let a Mistral agent propose one action, and have a human approve or reject it, with every run
 traced in Langfuse.

@@ -43,6 +43,9 @@ DDL = [
     ) ENGINE = MergeTree ORDER BY (network, ts)""",
 ]
 
+# RFC 5737 documentation ranges, used only by the attack simulator (soc.simulate).
+SIMULATED_NETWORKS = "('203.0.113.0/24', '198.51.100.0/24', '192.0.2.0/24')"
+
 # The log has no year: it runs from Dec 10 to Jan 7 (Loghub, LabSZ server), so December is 2017, January 2018.
 # "message repeated 5 times: [ Failed password ...]" counts as 5 attempts.
 PARSE = r"""
@@ -133,9 +136,12 @@ def build(c, top):
     for table, sql in (("ssh_events", PARSE), ("ssh_networks", NETWORKS)):
         c.command(f"TRUNCATE TABLE {table}")
         c.command(sql)
-    # selected = the `top` networks with the most failed attempts, among those active at least 3 distinct hours
+    # selected = the `top` networks with the most failed attempts, among those active at least 3 distinct hours.
+    # Simulated attackers (soc.simulate, RFC 5737 documentation ranges, never in the real log) are always selected
+    # and never take the place of a real network: on real data this rule changes nothing.
     c.command(f"""ALTER TABLE ssh_networks UPDATE selected = 1 WHERE network IN (
-        SELECT network FROM ssh_networks WHERE active_hours >= 3 ORDER BY failed DESC LIMIT {int(top)})
+        SELECT network FROM ssh_networks WHERE active_hours >= 3 AND network NOT IN {SIMULATED_NETWORKS}
+        ORDER BY failed DESC LIMIT {int(top)}) OR network IN {SIMULATED_NETWORKS}
         SETTINGS mutations_sync = 2""")
     c.command("TRUNCATE TABLE ssh_hourly")
     c.command(HOURLY)
