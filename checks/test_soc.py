@@ -201,11 +201,11 @@ small = sources.Fixture()
 t = small.ticks()[0]
 first = incident(small, t)
 queue.add({**first, "id": "a"})
-queue.decide("a", False, True, "shared university network")
+queue.decide("a", False, True, "shared university network", score=3)
 n = len(FakeMistral.sent)
 incident(small, t + pd.Timedelta(hours=1))
 prompts = json.dumps(FakeMistral.sent[n:])
-assert "shared university network" in prompts and "analyst: rejected" in prompts
+assert "shared university network" in prompts and "analyst: rejected, scored 3/10" in prompts
 print("case file: ok")
 
 # Context per call does not depend on how many networks exist; every call carries its reply cap and low effort

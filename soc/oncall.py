@@ -66,20 +66,24 @@ def board(live):
     return _last()["snap"]
 
 
-def decide(c, choice, comment, incident):
-    """Record the choice: Langfuse score on the agents' trace, soc_decisions (real data only), local queue.
+def decide(c, choice, comment, incident, score=None):
+    """Record the choice: Langfuse scores on the agents' trace, soc_decisions (real data only), local queue.
+    `score` is the analyst's 0-10 rating of the recommendation, None when not rated.
     Nothing is executed, and an escalation sends nothing to anyone."""
     row, approved, error = risk.ticket(c, choice, incident), choice != risk.ESCALATE, None
     logged = bool(incident) and agent.record_decision(
         incident["trace_id"], choice == incident["action"], f"chose {choice}" + (f": {comment}" if comment else ""),
         name="human_agreed_with_proposal")  # not an approval: choosing another response also records a value
+    score = score if incident else None  # nothing to rate without a recommendation
+    if score is not None:
+        logged = agent.record_score(incident["trace_id"], "recommendation_score", score, comment) and logged
     if not console.FIXTURE:
         try:
-            queue.store_decision(row, approved, comment)
+            queue.store_decision(row, approved, comment, score)
             stored.clear()
         except Exception as e:
             error = str(e)[:200]
-    queue.decide(c["id"], approved, logged, comment, error, choice)
+    queue.decide(c["id"], approved, logged, comment, error, choice, score)
     done = (f"Rejected and escalated: recorded for {c['net']}."
             if choice == risk.ESCALATE else f"{NAMES[choice]} recorded for {c['net']}.")
     st.session_state["oncall_notice"] = done + (" NOT stored in ClickHouse." if error else "")
@@ -95,7 +99,8 @@ def verdict(d):
 
 def choose(label, c, choice, incident, key, **kw):
     if st.button(label, key=key, width="stretch", **kw):
-        decide(c, choice, st.session_state.get(f"note-{c['id']}", ""), incident)
+        decide(c, choice, st.session_state.get(f"note-{c['id']}", ""), incident,
+               st.session_state.get(f"score-{c['id']}"))
         st.rerun(scope="fragment")
 
 
@@ -160,6 +165,7 @@ def decision(c, live):
             incident = risk.stored_incident(c["id"])
             if incident:
                 st.html(view.recommendation(c, incident, f"{VERB[incident['action']]} {c['net']}"))
+                st.pills("Rate this recommendation (0–10, optional)", range(11), key=f"score-{c['id']}")
                 choose(APPROVE[incident["action"]], c, incident["action"], incident, f"approve-{c['id']}",
                        type="primary")
             else:

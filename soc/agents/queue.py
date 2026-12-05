@@ -107,38 +107,47 @@ def pending():
 DECISIONS_TABLE = """CREATE TABLE IF NOT EXISTS soc_decisions (
     decided DateTime DEFAULT now(), incident_id String, run_id String, network String, origin DateTime,
     priority LowCardinality(String), level LowCardinality(String), proposed LowCardinality(String),
-    action LowCardinality(String), approved UInt8, comment String, trace_id String, tokens UInt32
+    action LowCardinality(String), approved UInt8, comment String, trace_id String, tokens UInt32,
+    score Nullable(UInt8)
 ) ENGINE = MergeTree ORDER BY decided"""
 
 
-def store_decision(incident, approved, comment=""):
+def store_decision(incident, approved, comment="", score=None):
     """The analyst's decision in ClickHouse, in our own table (A and B's tables are never written)."""
     from hack import data
 
     c = data.client()
     c.command(DECISIONS_TABLE)
+    c.command("ALTER TABLE soc_decisions ADD COLUMN IF NOT EXISTS score Nullable(UInt8)")  # tables made before scoring
     usage = incident["usage"]
     c.insert("soc_decisions", [[incident["id"], incident["run_id"], incident["net"], pd.Timestamp(incident["t"]),
                                 incident["priority"], incident["level"], incident["proposed"], incident["action"],
                                 int(approved), comment, incident["trace_id"] or "",
-                                usage["input_tokens"] + usage["output_tokens"]]],
+                                usage["input_tokens"] + usage["output_tokens"], score]],
              column_names=["incident_id", "run_id", "network", "origin", "priority", "level", "proposed", "action",
-                           "approved", "comment", "trace_id", "tokens"])
+                           "approved", "comment", "trace_id", "tokens", "score"])
 
 
 def stored_decisions(run_id):
-    """Decisions already in soc_decisions for this run: {incident_id: {approved, action, comment}}. No table: none."""
+    """Decisions already in soc_decisions for this run: {incident_id: {approved, action, comment, score}}. No table: none."""
     from hack import data
 
+    sql = """SELECT incident_id, argMax(approved, decided), argMax(action, decided), argMax(comment, decided),
+        {score} FROM soc_decisions WHERE run_id = %(run)s GROUP BY incident_id"""
     try:
-        rows = data.client().query("""SELECT incident_id, argMax(approved, decided), argMax(action, decided),
-            argMax(comment, decided) FROM soc_decisions WHERE run_id = %(run)s GROUP BY incident_id""",
-                                   parameters={"run": run_id}).result_rows
+        c = data.client()
+        try:  # the tuple keeps a latest decision without a score from showing an earlier one's
+            rows = c.query(sql.format(score="argMax(tuple(score), decided).1"), parameters={"run": run_id}).result_rows
+        except Exception as e:
+            if "UNKNOWN_IDENTIFIER" not in str(e):  # a table made before scoring: the next decision adds the column
+                raise
+            rows = c.query(sql.format(score="NULL"), parameters={"run": run_id}).result_rows
     except Exception as e:
         if "UNKNOWN_TABLE" in str(e) or "does not exist" in str(e):  # the table is created by the first decision
             return {}
         raise
-    return {i: {"approved": bool(a), "action": action, "comment": comment} for i, a, action, comment in rows}
+    return {i: {"approved": bool(a), "action": action, "comment": comment, "score": score}
+            for i, a, action, comment, score in rows}
 
 
 def case_file(net, before, last=3):
@@ -148,6 +157,8 @@ def case_file(net, before, last=3):
         d = done.get(i["id"])
         verdict = "not decided yet" if d is None else "approved" if d["approved"] else "rejected"
         comment = f': "{d["comment"][:100]}"' if d and d.get("comment") else ""
+        if d and d.get("score") is not None:
+            verdict += f", scored {d['score']}/10"
         lines.append(f"{i['t'][5:16]} {i.get('priority', 'P2')} {i['action']}, analyst: {verdict}{comment}")
     return lines
 
@@ -189,7 +200,8 @@ def decisions():
     return _read("decisions.json", {})
 
 
-def decide(incident_id, approved, logged, comment="", store_error=None, action=None):
+def decide(incident_id, approved, logged, comment="", store_error=None, action=None, score=None):
     """`action` is set when the analyst chose it (on-call screen); the agents' incidents carry their own."""
     _write("decisions.json", {**decisions(), incident_id: {"approved": approved, "logged": logged, "comment": comment,
-                                                           "store_error": store_error, "action": action}})
+                                                           "store_error": store_error, "action": action,
+                                                           "score": score}})
