@@ -58,3 +58,7 @@ On the sample data (550 days of NYC 311 requests, 14-day horizon), the 28M model
 
 Plan for the day: 11:00-13:00 minimal end-to-end chain; 14:00-15:30 backtest and UI; 15:30 freeze, demo script,
 backup video; 17:30 demo.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
