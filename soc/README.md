@@ -172,14 +172,20 @@ whatever the models say.
 
 **From the console** (`soc/demo_panel.py`, off on synthetic data), sidebar button **Simulate attack**, which opens the **Demo: simulated attack** modal:
 
-On the **On call** view there is no agents checkbox and no harness pass: the screen reads the new live forecast at once,
-and its own agents analyse the network in the panel. The steps below are the **Agent replay** view's.
+On both views the modal asks what the agents do after the inject:
 
-1. Pick a scenario (escalation for an `act` row, backup_job for a false positive), keep **Then run the agents on it** ticked, click **Inject attack**.
-   It stops the replay if this console started one, injects (same work as the CLI, ~5 s), shows the network's
-   level, then runs one harness pass on the injected hour and stops: the incident appears in Triage. If a harness
-   this console did not start (`soc.serve`) holds the queue, the panel says so and that harness picks the hour up
-   at the end of its current pass. Press **Start** afterwards to resume the replay.
+| Agents | Harness pass on the injected hour |
+|---|---|
+| Run the agents on it (default) | yes: an incident for `act` or a possible compromise |
+| Run the agents even if it stays quiet | yes, and the simulated network gets a recommendation at `ok` or `watch` too |
+| Only load the data | no (the **On call** view still analyses an `act` network by itself) |
+
+1. Pick a scenario (escalation for an `act` row, backup_job for a false positive) and an agents option, click
+   **Inject attack**. It stops the replay if one runs, injects (same work as the CLI, ~5 s), shows the network's level,
+   runs the pass and stops it; the modal and the sidebar say what came of it, and the incident is in **Agent replay**,
+   Triage. A network injected again after a Reset is analysed again. A replay that was stopped for the rebuild is then
+   started again from its first hour. If a harness this console did not start (`soc.serve`) holds the queue, the panel
+   says so and that harness picks the hour up at the end of its current pass.
 2. While simulated lines are loaded, a **SIMULATED ATTACK LOADED** banner stays above the tabs, for every user of
    this ClickHouse service. One scenario at a time: Inject is disabled until Reset.
 3. On any host other than `localhost`, both buttons stay disabled until you tick the shared-service checkbox
@@ -187,11 +193,9 @@ and its own agents analyse the network in the panel. The steps below are the **A
 4. **Click Reset after the demo** (or `python -m soc.simulate --reset`): the simulated lines stay until then, and
    the full backtest refuses to run while they are loaded.
 
-`checks/test_demo_panel.py [escalation|backup_job|compromise]` runs these clicks headless on a local ClickHouse
-only, and always resets. `checks/test_scenarios.py` injects every scenario in turn, runs the mock agents on it as the
-harness triages it and checks the outcome in the table above (local ClickHouse only, always resets).
-With **Then run the agents on it** ticked, the pass also runs below `act` when the scenario has accepted logins
-(`compromise`): a possible compromise is analysed whatever the level.
+`checks/test_demo_panel.py [escalation|backup_job|compromise|burst] [run|force|none]` runs these clicks headless on a
+local ClickHouse only, and always resets. `checks/test_scenarios.py` injects every scenario in turn, runs the mock
+agents on it as the harness triages it and checks the outcome in the table above (local ClickHouse only, always resets).
 
 - Simulated lines are always identifiable: `line_no >= 100000000`, hostname `SIMLAB` instead of `LabSZ`, and
   simulated hosts only in the RFC 5737 documentation ranges (203.0.113.0/24, 198.51.100.0/24, 192.0.2.0/24). These
