@@ -25,6 +25,8 @@ ACTIONS = {
               "rule": "iptables -I INPUT -s {net} -p tcp --dport 22 -j DROP"},
 }
 RANK = list(ACTIONS)
+LABEL = {"monitor": "MONITOR", "rate_limit": "RATE LIMIT", "block": "BLOCK"}
+AGENTS = ("data", "forecast", "orchestrator", "critic", "drafter")
 
 
 def p1_min_failed():
@@ -217,13 +219,31 @@ def drafter(net, action, proposal, review, facts, fc, usage, priority):
             "rule": ACTIONS[action]["rule"].format(net=net)}
 
 
+def summary(agent_name, o):
+    """One agent step as one short line: what it found or decided."""
+    if agent_name == "data":
+        return f"{o['attacks']:,} attacks in 24 h, {o['accepted_logins']} accepted logins"
+    if agent_name == "forecast":
+        if "next_6h_median" not in o:
+            return "no forecast"
+        return f"next 6 h: median {o['next_6h_median']:,.0f}, q90 {o['next_6h_q90']:,.0f}"
+    if agent_name == "orchestrator":
+        return f"proposes {LABEL[o['action']]}"
+    if agent_name == "critic":
+        return f"{'lowers to' if o['downgraded'] else 'keeps'} {LABEL[o['action']]}"
+    return o.get("headline", "ticket written")
+
+
 @observe(as_type="agent", name="incident", capture_input=False)
-def run_incident(source, c, t, run_id="adhoc", on_step=None, case_file=()):
+def run_incident(source, c, t, run_id="adhoc", on_step=None, case_file=(), on_begin=None):
     """Full chain for one candidate `c` (net, priority, level, forecast, last_6h, threshold) at log time `t`.
-    `on_step(agent, seconds, output)` is called after each agent, so the console can show the loop live."""
+    `on_begin(agent)` is called before each agent and `on_step(agent, seconds, output)` after it, so the console can
+    show the loop live. The orchestrator calls the data and forecast agents itself: their steps run inside its own."""
     net, priority = c["net"], c["priority"]
 
     def step(name, fn):
+        if on_begin:
+            on_begin(name)
         start = time.monotonic()
         out = fn()
         if on_step:

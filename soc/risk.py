@@ -102,11 +102,12 @@ def candidate(row, signal):
             "priority": "P1" if signal else "P2"}
 
 
-def analyse(source, c, t):
+def analyse(source, c, t, on_begin=None, on_step=None):
     """The agents on one candidate at forecast origin `t`: their incident, with `seconds` for the whole chain.
     No fallback: a failed call or an answer outside the closed list raises, and no action is recommended."""
     start = time.monotonic()
-    incident = pipeline.run_incident(source, c, t, "oncall", case_file=queue.case_file(c["net"], t.isoformat()))
+    incident = pipeline.run_incident(source, c, t, "oncall", case_file=queue.case_file(c["net"], t.isoformat()),
+                                     on_begin=on_begin, on_step=on_step)
     if incident["invalid_answer"]:
         raise RuntimeError("the orchestrator answered outside the closed list of actions")
     return {**incident, "seconds": round(time.monotonic() - start, 1)}

@@ -1,13 +1,16 @@
 """What only the on-call screen needs on top of the shared look (soc/look.py): the decision panel, its HTML
 blocks and its chart. Values in, markup out. Every value is escaped: network names come from a log, and some
 sentences from a model."""
+import math
 import time
 from html import escape
+from urllib.parse import quote
 
 import altair as alt
 import pandas as pd
 
 from soc import risk
+from soc.agents import pipeline
 from soc.look import (CHART, block, chip, eyebrow, icon, label, note, pill, script, top,  # noqa: F401
                       watch)  # some of these are for soc/oncall.py
 
@@ -45,7 +48,7 @@ STYLE = """<style>
 .st-key-hero-body [data-testid="stLayoutWrapper"]:has(> .st-key-rec) {flex:1; display:flex; flex-direction:column}
 .st-key-rec {flex:1; background:#2a2a2a; border:1px solid rgba(255,255,255,.4); border-radius:var(--r);
   padding:22px 24px 24px; gap:1rem}
-.st-key-rec:has([data-testid="stSpinner"]) {animation:working 1.6s ease-in-out infinite}
+.st-key-rec:has([data-testid="stSpinner"]), .st-key-rec:has(.rec.trace) {animation:working 1.6s ease-in-out infinite}
 @keyframes working {50% {border-color:rgba(232,169,58,.7)}}
 .st-key-rec > :last-child {margin-top:auto}
 .st-key-rec .aot .eyebrow {color:var(--amber)}
@@ -56,6 +59,20 @@ STYLE = """<style>
   padding:10px 14px; font-size:15px; font-weight:500}
 .rec .small {font-size:13px; color:var(--muted)}
 .rec.none h2 {font-size:24px}
+.st-key-rec:has(.rec.trace) > :last-child {margin-top:0}
+.rec.trace ol {list-style:none; margin:12px 0; padding:0}
+.rec.trace li {display:flex; gap:12px; margin:0; padding:7px 0; border-top:1px solid var(--edge); font-size:14px;
+  color:var(--dim)}
+.rec.trace li b {flex:0 0 96px; font-family:var(--mono); font-size:11px; font-weight:600; letter-spacing:.07em;
+  text-transform:uppercase; color:var(--muted); padding-top:2px}
+.rec.trace li span {min-width:0; overflow-wrap:anywhere}
+.ring img {display:block; width:100%; height:auto}
+.feed {display:flex; flex-direction:column; gap:6px}
+.feed div {display:flex; gap:8px; font-size:12px; line-height:1.4; color:var(--dim)}
+.feed time {flex:none; font-family:var(--mono); font-size:10px; color:var(--faint); padding-top:2px}
+.feed span {min-width:0; overflow-wrap:anywhere}
+.feed .failed span, .feed .error span {color:var(--red-hi)}
+.feed.past {opacity:.6}
 [class*="st-key-card-alt-"]:has(button:disabled) {opacity:.55}
 [class*="st-key-card-alt-"] {background:#242424; border:1px solid var(--edge-2); border-radius:var(--r); padding:16px 18px 18px; gap:.6rem}
 .alt h3 {font-size:18px; margin-bottom:4px}
@@ -158,6 +175,145 @@ def no_recommendation(failure):
 def waiting(text):
     return block(f'<p class="eyebrow">{icon("timer")}No recommendation yet</p><h2>Waiting for the agents</h2>'
                  f"<p>{escape(text)}</p><p>You can already choose a response or escalate.</p>", "rec none")
+
+
+def agent_pills(analysing, now):
+    """The chain of agents: done, at work, or waiting. `analysing` may be None: all of them wait."""
+    done = {s["agent"]: s for s in (analysing or {}).get("steps", [])}
+    running = (analysing or {}).get("running", {})  # {agent: since}, in the order they began
+    return " → ".join(
+        pill(f"{a} ✓ {done[a]['seconds']:.1f} s") if a in done else
+        pill(f"{a} · {max(0, now - running[a]):.0f} s", "warn live") if a in running else pill(a, "quiet")
+        for a in pipeline.AGENTS)
+
+
+def live_state(status, live):
+    """"off", "busy", "idle" or "error": what the ring shows."""
+    if not live:
+        return "off"
+    if status.get("analysing"):
+        return "busy"
+    return "error" if status.get("error") else "idle"
+
+
+STATIONS = ("watch", *pipeline.AGENTS)
+AMBER, DIM, FAINT, EDGE = "#e8a93a", "#cfcfcf", "#6c6c6c", "#333333"
+
+
+def _point(turn, radius):
+    """A point of the ring: `turn` goes from 0 (top) to 1, clockwise."""
+    a = 2 * math.pi * turn - math.pi / 2
+    return 150 + radius * math.cos(a), 112 + radius * math.sin(a)
+
+
+def _arc(first, last, radius=72):
+    """The smooth stretch of ring between two turns, as an SVG path."""
+    (x1, y1), (x2, y2) = _point(first, radius), _point(last, radius)
+    return f"M{x1:.1f} {y1:.1f}A{radius} {radius} 0 0 1 {x2:.1f} {y2:.1f}"
+
+
+def current_station(state, running):
+    """Where the loop is now: the agent that began last, "watch" while it rests, else None."""
+    return list(running)[-1] if running else "watch" if state == "idle" else None
+
+
+def _move(came, to):
+    """The way from one station to another, the short way round: a line that draws itself once, led by a point."""
+    first, last = STATIONS.index(came) / len(STATIONS), STATIONS.index(to) / len(STATIONS)
+    (x1, y1), (x2, y2) = _point(first, 72), _point(last, 72)
+    way = f"M{x1:.1f} {y1:.1f}A72 72 0 0 {int((last - first) % 1 <= .5)} {x2:.1f} {y2:.1f}"
+    return (f'<path class="draw" d="{way}" pathLength="100" fill="none" stroke="#ffe2a6" stroke-width="2.4" '
+            'stroke-linecap="round"/>'
+            f'<circle r="3.5" fill="#fff"><animateMotion path="{way}" dur=".9s" fill="freeze" calcMode="spline" '
+            'keyTimes="0;1" keySplines=".4 0 .2 1"/><animate attributeName="opacity" values="1;1;0" '
+            'keyTimes="0;.8;1" dur="1.2s" fill="freeze"/></circle>')
+
+
+def ring_svg(state, done, running, came=None):
+    """The loop as a ring: watching and the five agents as stations, fine arcs between them. It depends only on
+    who is done, who is at work and where the loop came from, never on the clock: the picture is replaced at a change
+    only, and the move from the last station to this one plays once."""
+    n, current = len(STATIONS), current_station(state, running)
+    kinds = {s: "run" if s in running or s == current else "done" if s in done or (s == "watch" and state == "busy")
+             else "wait" for s in STATIONS}
+    colour = {"run": AMBER, "done": DIM, "wait": FAINT}
+    parts = []
+    for i, name in enumerate(STATIONS):
+        turn, after = i / n, STATIONS[(i + 1) % n]
+        x, y = _point(turn, 72)
+        into = kinds[after]  # the edge leading to the next station
+        edge = AMBER if into == "run" and state == "busy" else DIM if into == "done" else EDGE
+        parts.append(f'<path d="{_arc(turn + .022, turn + 1 / n - .022)}" fill="none" stroke="{edge}" '
+                     'stroke-width="1.3" stroke-linecap="round"/>')
+        parts.append(f'<line x1="150" y1="112" x2="{x:.1f}" y2="{y:.1f}" stroke="{EDGE}" stroke-width=".6" '
+                     'stroke-dasharray="1 4"/>')
+        kind = kinds[name]
+        if kind == "run":
+            parts.append(f'<circle class="halo" cx="{x:.1f}" cy="{y:.1f}" r="11" fill="{AMBER}"/>')
+        if name == current:
+            parts.append(f'<circle class="arrive" cx="{x:.1f}" cy="{y:.1f}" r="9" fill="none" stroke="{AMBER}" '
+                         f'style="transform-origin:{x:.1f}px {y:.1f}px"/>')
+        fill = colour[kind] if kind != "wait" else "#121212"
+        parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="{fill}" stroke="{colour[kind]}" stroke-width="1.2"/>')
+        lx, ly = _point(turn, 93)
+        anchor = "middle" if abs(lx - 150) < 10 else "start" if lx > 150 else "end"
+        label_text = {"orchestrator": "ORCH", "watch": "WATCH"}.get(name, name.upper())
+        parts.append(f'<text x="{lx:.1f}" y="{ly + 3:.1f}" text-anchor="{anchor}" fill="{colour[kind]}">'
+                     f"{label_text}</text>")
+    for i in range(72):  # a fine scale inside the ring, longer at every station
+        long = i % (72 // n) == 0
+        (x1, y1), (x2, y2) = _point(i / 72, 62 if long else 64.5), _point(i / 72, 67)
+        parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                     f'stroke="{FAINT if long else EDGE}" stroke-width=".7"/>')
+    parts.append(f'<circle cx="150" cy="112" r="78" fill="none" stroke="{EDGE}" stroke-width=".5" '
+                 'stroke-dasharray="1 3"/>')
+    if came and current and came != current:
+        parts.append(_move(came, current))
+    middle = {"off": "PAUSED", "error": "NO DATA", "idle": "WATCHING"}.get(state, (current or "").upper())
+    hot = AMBER if state in ("idle", "busy") else "#ff6b63" if state == "error" else FAINT
+    parts.append(f'<circle class="core" cx="150" cy="112" r="40" fill="#0f0f0f" stroke="{EDGE}"/>')
+    parts.append(f'<text x="150" y="115" text-anchor="middle" fill="{hot}" class="mid">{escape(middle)}</text>')
+    style = ("text{font:600 9px ui-monospace,Menlo,monospace;letter-spacing:.08em}.mid{font-size:9px}"
+             "@keyframes draw{0%{stroke-dashoffset:100;opacity:1}65%{stroke-dashoffset:0;opacity:1}"
+             "100%{stroke-dashoffset:0;opacity:0}}.draw{stroke-dasharray:100;animation:draw 1.5s ease-in-out both}"
+             "@keyframes arrive{from{transform:scale(2.2);opacity:0}}.arrive{animation:arrive .6s ease-out .7s both}"
+             "@keyframes halo{0%,100%{opacity:.08}50%{opacity:.32}}.halo{animation:halo 2.2s ease-in-out infinite}"
+             "@keyframes core{50%{stroke:#6a5224}}.core{animation:core 3.6s ease-in-out infinite}"
+             "@media (prefers-reduced-motion:reduce){*{animation:none!important}}")
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 224"><style>{style}</style>'
+            f'{"".join(parts)}</svg>')
+
+
+def loop_ring(status, live, state, came=None, move=0):
+    """The ring as an image: its own document, so its styles and animations stay inside it. `move` numbers the changes
+    of station: a picture seen before is then still a new one, and its move plays again."""
+    analysing = (status.get("analysing") or {}) if live else {}
+    svg = ring_svg(state, {s["agent"] for s in analysing.get("steps", [])}, list(analysing.get("running", {})), came)
+    return block(f'<img alt="The live loop" src="data:image/svg+xml,{quote(svg + f"<!--{move}-->")}">', "ring")
+
+
+def agent_trace(analysing, now):
+    """In place of the recommendation while the agents work on this network: who is at work, and what is in."""
+    running, pills = analysing["running"], agent_pills(analysing, now)
+    results = "".join(f"<li><b>{escape(s['agent'])}</b><span>{escape(s['result'])}</span></li>"
+                      for s in analysing["steps"])
+    current = list(running)[-1] if running else None
+    doing = f'<li><b>{escape(current)}</b><span class="shimmer">Working…</span></li>' if current else ""
+    return block(
+        f'<p class="eyebrow">{icon("brain")}Agents at work · {max(0, now - analysing["started"]):.0f} s</p>'
+        f'<h2>Analysing {escape(analysing["net"])}</h2><div class="steps">{pills}</div><ol>{results}{doing}</ol>', "rec none trace")
+
+
+def activity(trace, live, shown=8):
+    """The trace of the live loop, newest first. A "begin" is listed only while it is the latest thing that happened."""
+    entries = [e for i, e in enumerate(trace) if e["kind"] != "begin" or (live and i == len(trace) - 1)]
+    lines = ""
+    for e in reversed(entries[-shown:]):
+        times = f" (x{e['count']})" if e.get("count") else ""
+        shimmer = ' class="shimmer"' if e["kind"] == "begin" else ""
+        lines += (f'<div class="{escape(e["kind"])}"><time>{time.strftime("%H:%M:%S", time.localtime(e["at"]))}</time>'
+                  f'<span{shimmer}>{escape(e["text"] + times)}</span></div>')
+    return block(lines, "feed" if live else "feed past")
 
 
 def alternative(c, choice, name, side_effect, off):
@@ -279,7 +435,7 @@ def this_run(incident, url):
     link = (f'<a href="{escape(url)}" target="_blank" rel="noopener">Open the Langfuse trace</a>' if url
             else "No trace recorded.")
     text = f"{who}. Latency {incident['seconds']:.1f} s, {cost}, critic {critic}."
-    return block(f'{label("This run", "cpu")}<p class="body" style="margin-top:8px"> {escape(text)}<br>{link}</p>', "panel")
+    return block(f'{label("This run", "brain")}<p class="body" style="margin-top:8px"> {escape(text)}<br>{link}</p>', "panel")
 
 
 def calm(title, text):
