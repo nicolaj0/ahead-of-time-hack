@@ -1,0 +1,10 @@
+mistralai
+clickhouse-connect
+langfuse
+pandas
+numpy
+streamlit
+python-dotenv
+huggingface_hub
+truststore
+timestral @ git+https://github.com/mistralai/timestral.git
