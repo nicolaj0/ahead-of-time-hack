@@ -118,13 +118,13 @@ def langfuse_ok():
     return _langfuse_ok
 
 
-def record_decision(trace_id, approved, comment=""):
+def record_decision(trace_id, approved, comment="", name="human_validation"):
     """Human validation: boolean score on the proposal's trace. Returns False if Langfuse is unreachable."""
     if not trace_id or not langfuse_ok():
         return False
     try:
         lf = get_client()
-        lf.create_score(name="human_validation", value=1 if approved else 0, data_type="BOOLEAN",
+        lf.create_score(name=name, value=1 if approved else 0, data_type="BOOLEAN",
                         trace_id=trace_id, comment=comment or None)
         lf.flush()
         return True

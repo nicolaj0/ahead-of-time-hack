@@ -95,7 +95,8 @@ def decide(c, choice, comment, incident):
     Nothing is executed, and an escalation sends nothing to anyone."""
     row, approved, error = risk.ticket(c, choice, incident), choice != risk.ESCALATE, None
     logged = bool(incident) and agent.record_decision(
-        incident["trace_id"], choice == incident["action"], f"chose {choice}" + (f": {comment}" if comment else ""))
+        incident["trace_id"], choice == incident["action"], f"chose {choice}" + (f": {comment}" if comment else ""),
+        name="human_agreed_with_proposal")  # not an approval: choosing another response also records a value
     if not console.FIXTURE:
         try:
             queue.store_decision(row, approved, comment)

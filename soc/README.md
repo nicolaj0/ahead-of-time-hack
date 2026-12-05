@@ -111,9 +111,11 @@ console shows the cost of each incident. Scores on the trace:
 - `escalation_correct`, our eval: the proposed action matched what followed (rate limit or block when the
   escalation happened, monitor when it did not). The harness prints the total, the Activity tab shows it.
   `act` alerts are right about 9 times in 10 on their own, so the agents only add to it by lowering a false alarm.
-- `critic_downgraded`, and `human_validation` when the analyst decides.
+- `incident_completed`, `critic_downgraded`, and `human_validation` when the analyst approves or rejects.
 
-A live forecast has no actual yet, so it gets no eval score. Nothing is executed, even after approval. Decisions
+A failed analysis gets `incident_completed` 0 and, when the outcome is known, `escalation_correct` 0. The on-call
+screen records `human_agreed_with_proposal` (the analyst chose what was proposed). A live forecast has no actual yet,
+so it gets no eval score. Nothing is executed, even after approval. Decisions
 are also written to `soc_decisions`, our only table.
 
 `rate_limit` gives a whole /24 about 10 new SSH connections an hour (not tested on a Linux host). One harness runs
@@ -121,6 +123,37 @@ at a time; no run erases incidents or decisions, and a replayed pass does not re
 
 A full pass over the 164 origins with mock agents gives 190 `act` flags, 174 followed by an escalation and 16
 false alarms: the same figures as `ssh_backtests`.
+
+### Evals (`soc/evals`)
+
+The scores above come from whatever the harness happened to run. To compare prompts or models, use the datasets:
+
+```bash
+python -m soc.evals.dataset                      # freeze the items: ClickHouse -> Langfuse datasets
+python -m soc.evals.judge --check                # does the LLM judge catch altered figures? (Mistral)
+python -m soc.evals.run --name baseline          # 3 repeats, cache off, about 3.5M tokens (--max-tokens, default 4M)
+python -m soc.evals.run --name wiring --mock --repeats 1      # free: tests the wiring only
+# the simulated scenarios through the whole flow, on a LOCAL ClickHouse:
+python -m soc.evals.scenarios                    # level and triage per scenario, freezes the incidents
+python -m soc.evals.run --name scenarios --dataset soc-scenario-incidents
+python checks/test_evals.py                      # offline test, no keys
+```
+
+| Dataset | Content | What it answers |
+|---|---|---|
+| `soc-week` | all 16 `act` false alarms, 48 of 174 `act` escalations, all 13 `watch` escalations, 27 of 202 other `watch` cases | do the agents drop false alarms, and how many real escalations with them? |
+| `soc-p1-fixture` | synthetic accepted logins | do the P1 guardrails hold? |
+| `soc-scenario-incidents` | `escalation`, `backup_job` (benign), `fading`, `compromise` | is the final action one a person accepts? is the false positive seen? |
+
+Each repeat is a dataset run. Run-level scores give precision, recall and false-alarm rate of the final action,
+reweighted to the week, with a 95% interval, next to code-only baselines (`always_act`, `mock_rule`, `persistence`).
+Per item: `escalation_correct`, `false_alarm`, `missed_escalation`, `completed`, `guardrail_ok`, `invalid_answer`,
+`figures_grounded`, and two judge scores that the summary only reports after a passing `--check`.
+
+Read the figures with care. The 174 escalations come from 8 networks and the 16 false alarms from 9, so cases are
+not independent. The threshold was chosen on this same week. `watch` cases are never sent to the agents in
+production. `backup_job` opens a P1 (accepted logins), and a P1 is never left at `monitor`: the chain can refuse the
+block but cannot dismiss this false positive.
 
 ### Budgets (the log never ends)
 

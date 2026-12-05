@@ -83,22 +83,35 @@ def duplicate_reason(c, t):
         return "analysed recently, or earlier in this run"
 
 
+def score(trace_id, **values):
+    """Boolean scores on one incident's trace."""
+    if trace_id:
+        for name, value in values.items():
+            get_client().create_score(name=name, value=int(value), data_type="BOOLEAN", trace_id=trace_id)
+
+
 def open_incident(c, t):
     """Run the agents on one candidate. Returns None on success, else the reason it was not analysed."""
     global opened, failed, failures_in_a_row, paused_until, estimate, scored, matched
     net, key = c["net"], f"{run_id}-{opened + failed + 1}"
     queue.emit("incident_started", id=key, net=net, t=t.isoformat(), priority=c["priority"])
     before = observability.TOKENS
+    trace_id = get_client().create_trace_id(seed=f"{key}-{net}-{t.isoformat()}")  # known even if the chain fails
+    truth = None if c["actual_6h"] is None else c["actual_6h"] >= c["threshold"]  # B's definition of at-risk
     try:
         inc = pipeline.run_incident(source, c, t, run_id, case_file=queue.case_file(net, t.isoformat()),
                                     on_step=lambda name, sec, out: queue.emit("step", id=key, agent=name, seconds=sec,
-                                                                              output=out))
+                                                                              output=out), langfuse_trace_id=trace_id)
     except Exception as e:  # one failed call must not stop the service
         failed, failures_in_a_row = failed + 1, failures_in_a_row + 1
         if failures_in_a_row >= 3:  # quota or outage: stop hammering the API
             paused_until, failures_in_a_row = time.time() + 600, 0
         message = f"agents failed ({type(e).__name__}: {str(e)[:150]})"
-        queue.emit("error", id=key, message=message)
+        score(trace_id, incident_completed=False)
+        if truth is not None:  # a failure is a wrong answer, not one case fewer
+            scored += 1
+            score(trace_id, escalation_happened=truth, escalation_correct=False)
+        queue.emit("error", id=key, message=message, trace_id=trace_id)
         print(f"  {t:%m-%d %H:00} {net}: {message}", flush=True)
         return "agents failed"
     finally:
@@ -106,13 +119,11 @@ def open_incident(c, t):
         estimate = max(estimate, used)
         queue.add_spend(used)  # failed incidents spend tokens too
     opened, failures_in_a_row = opened + 1, 0
-    truth = None if c["actual_6h"] is None else c["actual_6h"] >= c["threshold"]  # B's definition of at-risk
+    score(inc["trace_id"], incident_completed=True)
     correct = None if truth is None else pipeline.matches_outcome(inc["action"], truth)  # live forecast: no eval yet
     if truth is not None:
         scored, matched = scored + 1, matched + int(correct)
-        if inc["trace_id"]:
-            for name, value in (("escalation_happened", truth), ("escalation_correct", correct)):
-                get_client().create_score(name=name, value=int(value), data_type="BOOLEAN", trace_id=inc["trace_id"])
+        score(inc["trace_id"], escalation_happened=truth, escalation_correct=correct)
     fc = c["forecast"]
     inc.update(id=key, run_id=run_id, escalation_happened=truth, correct=correct, login_at=c.get("login_at"),
                history=[[d.isoformat(), float(v)] for d, v in source.history(net, t).items()],
@@ -191,28 +202,31 @@ def next_ticks():
 
 
 number = 0
-while True:
-    try:
-        ticks = next_ticks()
-    except Exception as e:
-        if not args.loop or number == 0:
-            raise
-        queue.emit("error", id=run_id, message=f"data source unreachable: {str(e)[:150]}")
-        time.sleep(30)
-        continue
-    if not ticks:
-        raise SystemExit("No forecast origin to replay in that window.")
-    if number == 0:
-        queue.start_log("run_started", run_id=run_id, source=source.name, mode=mode, ticks=len(ticks), loop=args.loop)
-        print(f"{run_id}: {len(ticks)} hours per pass from {ticks[0]:%Y-%m-%d %H:00}, source {source.name}, "
-              f"agents {mode}" + (", running until stopped" if args.loop else ""), flush=True)
-    number += 1
-    one_pass(ticks, number)
-    queue.trim()
+try:
+    while True:
+        try:
+            ticks = next_ticks()
+        except Exception as e:
+            if not args.loop or number == 0:
+                raise
+            queue.emit("error", id=run_id, message=f"data source unreachable: {str(e)[:150]}")
+            time.sleep(30)
+            continue
+        if not ticks:
+            raise SystemExit("No forecast origin to replay in that window.")
+        if number == 0:
+            queue.start_log("run_started", run_id=run_id, source=source.name, mode=mode, ticks=len(ticks), loop=args.loop)
+            print(f"{run_id}: {len(ticks)} hours per pass from {ticks[0]:%Y-%m-%d %H:00}, source {source.name}, "
+                  f"agents {mode}" + (", running until stopped" if args.loop else ""), flush=True)
+        number += 1
+        one_pass(ticks, number)
+        queue.trim()
+        get_client().flush()
+        if not args.loop:
+            break
+        time.sleep(max(args.sleep, 1))
+finally:  # a stop must not drop the last traces and scores
     get_client().flush()
-    if not args.loop:
-        break
-    time.sleep(max(args.sleep, 1))
 
 queue.emit("run_finished", opened=opened, failed=failed)
 print(f"\n{opened} incidents queued, {failed} failed, {observability.TOKENS} Mistral tokens (budget {args.token_budget})")
