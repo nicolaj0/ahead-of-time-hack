@@ -144,6 +144,10 @@ the end of the log (from Jan 7 2018 18:00), then reset:
 python -m soc.simulate escalation   # 203.0.113.0/24, ramps to ~500 attempts/h over 8 h -> act
 python -m soc.simulate burst        # 198.51.100.0/24, one hour of 600 attempts then silence -> ok
 python -m soc.simulate distributed  # 192.0.2.0/24, 40 IPs, ~10 attempts/h -> watch
+python -m soc.simulate backup_job   # FALSE POSITIVE, 198.51.100.0/24: a backup job retries a stale password (one
+                                    # host, user backup, ~80/h) while the admins log in -> act, P1, block refused
+python -m soc.simulate fading       # 203.0.113.0/24, 500/h then -20 % an hour -> still act, rate limit not block
+python -m soc.simulate compromise   # 192.0.2.0/24, 20 usernames at ~6/h, then an accepted password -> ok, but P1
 python -m soc.simulate --reset      # remove every simulated line, back to the real log (checks the counts)
 ```
 
@@ -152,12 +156,26 @@ Each run (~5 s on CPU) appends real-format OpenSSH lines to `ssh_raw`, rebuilds 
 (`python -m soc.backtest --live-only`), and prints the injected network's row and the top 5 of `ssh_risk`.
 Options: `--start "2018-01-07 18:00" --hours N --seed 1`.
 
+What the mock agents do on each (`checks/test_scenarios.py`, local ClickHouse, seed 1):
+
+| Scenario | Level (next 6 h median / q90) | Agents (mock) | Point of the demo |
+|---|---|---|---|
+| escalation | act (~10,000 / ~22,000) | P2, block | a real escalation: the forecast acts before the peak |
+| burst | ok (0 / 8) | no incident | one loud hour is not a campaign |
+| distributed | watch (78 / 140) | no incident, listed on watch | low and slow stays under the threshold |
+| backup_job | act (451 / 511) | P1, proposed block, guardrail: rate limit | **false positive**: the volume says act, the /24 also has accepted logins, so block is refused; the on-call screen does not offer it |
+| fading | act (222 / 542) | P2, rate limit | same network and level as escalation, but declining: no block |
+| compromise | ok (27 / 54) | P1, rate limit, login checks | below every volume rule, an accepted login after failures is P1 and never left at monitor |
+
+With Mistral instead of the mock, the critic can also downgrade (e.g. `fading` to monitor); the guardrails hold
+whatever the models say.
+
 **From the console** (`soc/demo_panel.py`, off on synthetic data), sidebar expander **Demo: simulated attack**:
 
 On the **On call** view there is no agents checkbox and no harness pass: the screen reads the new live forecast at once,
 and its own agents analyse the network in the panel. The steps below are the **Agent replay** view's.
 
-1. Pick a scenario (escalation for an `act` row), keep **Then run the agents on it** ticked, click **Inject attack**.
+1. Pick a scenario (escalation for an `act` row, backup_job for a false positive), keep **Then run the agents on it** ticked, click **Inject attack**.
    It stops the replay if this console started one, injects (same work as the CLI, ~5 s), shows the network's
    level, then runs one harness pass on the injected hour and stops: the incident appears in Triage. If a harness
    this console did not start (`soc.serve`) holds the queue, the panel says so and that harness picks the hour up
@@ -169,10 +187,14 @@ and its own agents analyse the network in the panel. The steps below are the **A
 4. **Click Reset after the demo** (or `python -m soc.simulate --reset`): the simulated lines stay until then, and
    the full backtest refuses to run while they are loaded.
 
-`checks/test_demo_panel.py` runs these clicks headless on a local ClickHouse only, and always resets.
+`checks/test_demo_panel.py [escalation|backup_job|compromise]` runs these clicks headless on a local ClickHouse
+only, and always resets. `checks/test_scenarios.py` injects every scenario in turn, runs the mock agents on it as the
+harness triages it and checks the outcome in the table above (local ClickHouse only, always resets).
+With **Then run the agents on it** ticked, the pass also runs below `act` when the scenario has accepted logins
+(`compromise`): a possible compromise is analysed whatever the level.
 
 - Simulated lines are always identifiable: `line_no >= 100000000`, hostname `SIMLAB` instead of `LabSZ`, and
-  attackers only in the RFC 5737 documentation ranges (203.0.113.0/24, 198.51.100.0/24, 192.0.2.0/24). These
+  simulated hosts only in the RFC 5737 documentation ranges (203.0.113.0/24, 198.51.100.0/24, 192.0.2.0/24). These
   networks are always selected and never take the place of a real one.
 - **Never mixed with the evidence.** The simulator never runs the backtest and never writes `ssh_backtests`.
   **Do not run the full `python -m soc.backtest` while simulated data is loaded** (it refuses to): run

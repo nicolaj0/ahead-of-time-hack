@@ -18,7 +18,12 @@ from soc.agents import harness, queue
 
 EXPECTED = {"escalation": "203.0.113.0/24, ramps to ~500 attempts/h over 8 h: should reach act",
             "burst": "198.51.100.0/24, one hour of 600 attempts then silence: should stay ok",
-            "distributed": "192.0.2.0/24, 40 IPs, ~10 attempts/h: watch at most"}
+            "distributed": "192.0.2.0/24, 40 IPs, ~10 attempts/h: watch at most",
+            "backup_job": "FALSE POSITIVE · 198.51.100.0/24, a backup job retries a stale password while the admins "
+                          "log in fine: act level, but the agents must not block (accepted logins)",
+            "fading": "203.0.113.0/24, a big campaign already dying out: still act, but a rate limit, not a block",
+            "compromise": "192.0.2.0/24, credential stuffing at ~6 attempts/h, then an accepted password for "
+                          "oracle: P1 whatever the level, never left at monitor"}
 _LOCK = threading.Lock()  # one inject or reset at a time in this console process (all browser sessions)
 
 
@@ -116,7 +121,7 @@ def render(fixture=False, replay=True):
             if r:
                 st.session_state["demo_result"] = r
                 st.cache_data.clear()  # the on-call screen reads the new forecast at once
-                if agents and r["risk"] and r["risk"]["level"] != "ok":
+                if agents and ((r["risk"] and r["risk"]["level"] != "ok") or r.get("logins")):  # P1: any level
                     _send_to_agents(r["origin"])
                 st.rerun()
         if reset:
