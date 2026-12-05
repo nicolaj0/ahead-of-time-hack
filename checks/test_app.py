@@ -90,8 +90,11 @@ assert "3 high, act now" in page(at) and "SYNTHETIC DATA" in page(at) and "mock 
 assert len(keyed(at, "focus-")) == 2 and len(keyed(at, "approve-")) == 1 and len(keyed(at, "pick-")) == 2
 first = keyed(at, "approve-")[0].key.removeprefix("approve-")
 assert keyed(at, "pick-block-")[0].disabled  # a network with accepted logins is never blocked
+[p for p in at.button_group if p.key == f"score-{first}"][0].set_value(7).run()
 keyed(at, "approve-")[0].click().run()
 assert not at.exception, at.exception
+assert recorded()[first]["score"] == 7, recorded()
+assert "recommendation scored 7/10" in page(at)
 assert recorded()[first]["approved"] and recorded()[first]["action"] == "rate_limit", recorded()
 print("approve the recommendation: ok")
 
@@ -101,6 +104,7 @@ keyed(at, "focus-")[0].click().run()
 assert keyed(at, "escalate-")[0].key == f"escalate-{wanted}"
 keyed(at, "escalate-")[0].click().run()
 assert not at.exception, at.exception
+assert recorded()[wanted]["score"] is None, recorded()  # not rated: nothing made up
 assert recorded()[wanted]["action"] == "escalate" and not recorded()[wanted]["approved"], recorded()
 assert "escalated to the SOC lead" in page(at)
 print("review and escalate: ok")
@@ -124,6 +128,7 @@ def restart():
 os.environ.update(MISTRAL_MOCK="", MISTRAL_API_KEY="")
 at = until(restart(), lambda at: "MISTRAL_API_KEY is not set" in page(at))
 assert "Nothing is recommended" in page(at) and "MISTRAL_API_KEY is not set" in page(at), page(at)[-2000:]
+assert not [p for p in at.button_group if p.key.startswith("score-")]  # nothing to rate
 assert not keyed(at, "approve-") and keyed(at, "retry-") and len(keyed(at, "pick-")) == 3 and keyed(at, "escalate-")
 loop(at, "stop")
 assert keyed(at, "retry-")[0].disabled  # nobody to ask while the loop is stopped

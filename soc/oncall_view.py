@@ -295,4 +295,5 @@ def unreadable(error):
 def decided(c, verdict, d):
     comment = f' · "{d["comment"]}"' if d.get("comment") else ""
     failed = f" Not stored in ClickHouse: {d['store_error']}" if d.get("store_error") else ""
-    return block(f"<p><b>{escape(c['net'])}</b> · {escape(verdict + comment + failed)}</p>")
+    score = f" · recommendation scored {d['score']}/10" if d.get("score") is not None else ""
+    return block(f"<p><b>{escape(c['net'])}</b> · {escape(verdict + score + comment + failed)}</p>")

@@ -118,6 +118,19 @@ def langfuse_ok():
     return _langfuse_ok
 
 
+def record_score(trace_id, name, value, comment=""):
+    """A human rating: numeric score on the proposal's trace. Returns False if Langfuse is unreachable."""
+    if not trace_id or not langfuse_ok():
+        return False
+    try:
+        lf = get_client()
+        lf.create_score(name=name, value=value, data_type="NUMERIC", trace_id=trace_id, comment=comment or None)
+        lf.flush()
+        return True
+    except Exception:
+        return False
+
+
 def record_decision(trace_id, approved, comment="", name="human_validation"):
     """Human validation: boolean score on the proposal's trace. Returns False if Langfuse is unreachable."""
     if not trace_id or not langfuse_ok():
