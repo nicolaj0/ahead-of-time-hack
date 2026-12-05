@@ -1,8 +1,9 @@
 """Headless test of the demo panel (soc/demo_panel.py) on a LOCAL ClickHouse with the real log loaded:
-inject escalation from the console, check the banner, the `act` row and the incident in the queue, then reset.
+inject a scenario from the console (escalation by default), check the banner, the network's row and the incident
+in the queue, then reset.
 
   CLICKHOUSE_HOST=localhost CLICKHOUSE_PORT=18123 CLICKHOUSE_SECURE=0 CLICKHOUSE_PASSWORD=... \
-  python checks/test_demo_panel.py
+  python checks/test_demo_panel.py [escalation|backup_job|compromise]
 
 Refuses any other host: it writes ssh_raw and the derived tables. Mock agents, tracing off: no tokens.
 Always ends with the database reset, even on failure."""
@@ -26,6 +27,12 @@ from soc import simulate  # noqa: E402
 from soc.agents import harness, queue  # noqa: E402
 
 APP = str(ROOT / "app.py")
+# scenario -> network, level, priority, actions accepted for the queued incident
+CASES = {"escalation": ("203.0.113.0/24", "act", "P2", ("rate_limit", "block")),
+         "backup_job": ("198.51.100.0/24", "act", "P1", ("rate_limit",)),  # false positive: never block
+         "compromise": ("192.0.2.0/24", "ok", "P1", ("rate_limit", "block"))}  # agents run below act too
+SCENARIO = sys.argv[1] if len(sys.argv) > 1 else "escalation"
+NET, LEVEL, PRIORITY, ACTIONS = CASES[SCENARIO]
 c = data.client()
 latest_bt = lambda: c.query("SELECT count(), argMax(run_id, created) FROM ssh_backtests").result_rows[0]
 
@@ -50,30 +57,31 @@ try:
     assert not banner(at) and not button(at, "Inject attack").disabled and button(at, "Reset").disabled
     print("clean state, no banner: ok")
 
-    at.selectbox(key="demo_scenario").set_value("escalation")
+    at.selectbox(key="demo_scenario").set_value(SCENARIO)
     t = time.perf_counter()
     button(at, "Inject attack").click().run()
     assert not at.exception, at.exception
     assert not any(e.value for e in at.error), [e.value for e in at.error]
     print(f"inject from the console: {time.perf_counter() - t:.1f} s")
     assert banner(at)
-    row = simulate.risk_row(c, "203.0.113.0/24")
+    row = simulate.risk_row(c, NET)
     print("ssh_risk:", {k: row[k] for k in ("level", "next_6h_median", "next_6h_q90", "last_6h", "origin")})
-    assert row["level"] == "act", row
-    assert any("203.0.113.0/24" in e.proto.body and "pill act" in e.proto.body for e in at.sidebar.get("html"))
+    assert row["level"] == LEVEL, row
+    pill = {"act": "pill act", "watch": "pill warn"}.get(LEVEL, "pill quiet")
+    assert any(NET in e.proto.body and pill in e.proto.body for e in at.sidebar.get("html"))
     assert button(at, "Inject attack").disabled  # one scenario at a time
-    print("banner and act row: ok")
+    print(f"banner and {LEVEL} row: ok")
 
     # the agents: one harness pass on the injected hour, then the service stops by itself
     for _ in range(90):
-        if any(i["net"] == "203.0.113.0/24" for i in queue.pending()) and not harness.running():
+        if any(i["net"] == NET for i in queue.pending()) and not harness.running():
             break
         time.sleep(2)
         at.run()
         assert not at.exception, at.exception
-    inc = next(i for i in queue.pending() if i["net"] == "203.0.113.0/24")
+    inc = next(i for i in queue.pending() if i["net"] == NET)
     print("incident:", inc["priority"], inc["level"], inc["action"], inc["t"])
-    assert inc["priority"] == "P2" and inc["level"] == "act" and inc["action"] in ("rate_limit", "block")
+    assert inc["priority"] == PRIORITY and inc["level"] == LEVEL and inc["action"] in ACTIONS, inc
     at.run()
     assert not harness.running() and "demo_run" not in at.session_state
     print("queued for the analyst, harness stopped after its pass: ok")

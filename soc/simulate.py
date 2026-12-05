@@ -5,12 +5,21 @@ Usage:
   python -m soc.simulate escalation  [--start "2018-01-07 18:00"] [--hours 8] [--seed 1]
   python -m soc.simulate burst       [--hours 6]
   python -m soc.simulate distributed [--hours 8]
+  python -m soc.simulate backup_job  [--hours 8]    # false positive
+  python -m soc.simulate fading      [--hours 10]   # false positive
+  python -m soc.simulate compromise  [--hours 8]    # P1
   python -m soc.simulate --reset     # remove every simulated line, back to the real log
 
 Scenarios (attackers only use RFC 5737 documentation ranges, recognisable at a glance):
   escalation   203.0.113.0/24, 3 IPs, brute force ramping from a few attempts/h to ~500/h: should end in `act`
   burst        198.51.100.0/24, one IP, one very high hour then silence: should not end in `act`
   distributed  192.0.2.0/24, many IPs, low and slow: `watch` at most
+  backup_job   198.51.100.0/24, FALSE POSITIVE: a backup job retries a stale password (one host, one known user,
+               ~80/h) while the admins of the same /24 log in fine: `act`, but block is refused (accepted logins)
+  fading       203.0.113.0/24, a big campaign already dying out (500/h, then -20 % an hour): still `act` on volume,
+               but the proportionate answer is a rate limit, not the block escalation gets
+  compromise   192.0.2.0/24, credential stuffing (many usernames, low volume) then an accepted password for
+               `oracle`: a P1 possible compromise whatever the level; never left at monitor
 
 Simulated lines are real OpenSSH lines in the format of the log, with hostname SIMLAB instead of LabSZ and
 line_no >= 100_000_000 in ssh_raw, so they can always be told apart and removed (--reset).
@@ -42,20 +51,22 @@ def stamp(t):
 class Log:
     def __init__(self, rng):
         self.rng, self.lines, self.attempts, self.pid = rng, [], 0, 31000 + rng.randrange(1000)
+        self.logins = 0
 
     def add(self, t, pid, msg):
         self.lines.append((t, f"{stamp(t)} {HOST} sshd[{pid}]: {msg}"))
 
-    def session(self, t, ip, user, n):
-        """One SSH connection from `ip` trying `user` with `n` passwords (n failed attempts), like the real log."""
+    def session(self, t, ip, user, n, valid=None):
+        """One SSH connection from `ip` trying `user` with `n` passwords (n failed attempts), like the real log.
+        `valid`: the account exists on the server (default: root only)."""
         self.pid += 1
         pid, port, r = self.pid, self.rng.randrange(30000, 65000), self.rng
-        valid = user == "root"
+        valid = user == "root" if valid is None else valid
         if not valid:
             self.add(t, pid, f"Invalid user {user} from {ip}")
             self.add(t, pid, f"input_userauth_request: invalid user {user} [preauth]")
         self.add(t, pid, "pam_unix(sshd:auth): check pass; user unknown" if not valid else
-                 f"pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost={ip}  user=root")
+                 f"pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost={ip}  user={user}")
         target = f"invalid user {user}" if not valid else user
         t2 = t + dt.timedelta(seconds=2)
         self.add(t2, pid, f"Failed password for {target} from {ip} port {port} ssh2")
@@ -65,13 +76,21 @@ class Log:
         self.add(t2 + dt.timedelta(seconds=1), pid, f"Received disconnect from {ip}: 11: Bye Bye [preauth]")
         self.attempts += n
 
-    def hour(self, t0, ips, users, total):
+    def hour(self, t0, ips, users, total, valid=None):
         """Spread `total` failed attempts over one hour, in connections of 1 to 6 attempts."""
         while total > 0:
             n = min(total, self.rng.randint(1, 6))
             t = t0 + dt.timedelta(seconds=self.rng.randrange(3600 - 30))
-            self.session(t, self.rng.choice(ips), self.rng.choice(users), n)
+            self.session(t, self.rng.choice(ips), self.rng.choice(users), n, valid)
             total -= n
+
+    def login(self, t, ip, user, method="password"):
+        """A successful login, as in the real log: Accepted, then the PAM session."""
+        self.pid += 1
+        port = self.rng.randrange(30000, 65000)
+        self.add(t, self.pid, f"Accepted {method} for {user} from {ip} port {port} ssh2")
+        self.add(t, self.pid, f"pam_unix(sshd:session): session opened for user {user} by (uid=0)")
+        self.logins += 1
 
     def quiet_mark(self, t0, ip):
         """A closed connection without any login attempt: extends the hourly grid to this hour (0 failed attempts)."""
@@ -106,7 +125,45 @@ def distributed(log, start, hours, rng):
     return "192.0.2.0/24"
 
 
-SCENARIOS = {"escalation": (escalation, 8), "burst": (burst, 6), "distributed": (distributed, 8)}
+def backup_job(log, start, hours, rng):
+    """False positive: a nightly backup job with a stale password retries all night from one host, as the known
+    `backup` account, while two admin workstations of the same /24 log in with their keys. The volume says `act`,
+    but blocking the /24 would lock the admins out: the guardrail refuses block (accepted logins)."""
+    job, admins = "198.51.100.20", ["198.51.100.7", "198.51.100.8"]
+    for h in range(hours):
+        t0 = start + dt.timedelta(hours=h)
+        log.hour(t0, [job], ["backup"], int(80 * rng.uniform(0.9, 1.1)), valid=True)
+        for _ in range(rng.randint(1, 2)):
+            log.login(t0 + dt.timedelta(seconds=rng.randrange(3600 - 30)), rng.choice(admins),
+                      rng.choice(["admin", "backup"]), "publickey")
+    return "198.51.100.0/24"
+
+
+def fading(log, start, hours, rng):
+    """A big campaign that is already dying out (500/h, then -20 % an hour). The forecast follows the decline but
+    the median of the next 6 h still reaches the threshold: `act`, yet a rate limit is enough, not a block."""
+    ips = [f"203.0.113.{x}" for x in rng.sample(range(10, 250), 3)]
+    for h in range(hours):
+        level = 500 * 0.8 ** h  # 500, 400, 320, 256, 205, 164, 131, 105, 84, 67
+        log.hour(start + dt.timedelta(hours=h), ips, USERS, max(1, int(level * rng.uniform(0.9, 1.1))))
+    return "203.0.113.0/24"
+
+
+def compromise(log, start, hours, rng):
+    """Credential stuffing, low and slow (20 usernames, ~6 attempts an hour from 5 IPs), then one accepted
+    password for `oracle` in the last hour from one of them: a P1 possible compromise, whatever the level."""
+    ips = [f"192.0.2.{x}" for x in rng.sample(range(2, 254), 5)]
+    users = ["admin", "test", "oracle", "postgres", "git", "ubuntu", "user", "support", "guest", "ftp", "mysql",
+             "pi", "deploy", "jenkins", "nagios", "www", "tomcat", "hadoop", "dev", "backup"]
+    for h in range(hours):
+        log.hour(start + dt.timedelta(hours=h), ips, users, rng.randint(4, 8))
+    last = start + dt.timedelta(hours=hours - 1)
+    log.login(last + dt.timedelta(minutes=rng.randrange(40, 55)), ips[0], "oracle")
+    return "192.0.2.0/24"
+
+
+SCENARIOS = {"escalation": (escalation, 8), "burst": (burst, 6), "distributed": (distributed, 8),
+             "backup_job": (backup_job, 8), "fading": (fading, 10), "compromise": (compromise, 8)}
 
 
 def rebuild_and_forecast(c, timings):
@@ -155,7 +212,7 @@ def inject(c, name, start, hours, seed, out=print):
     c.insert("ssh_raw", [[first + i, s] for i, (_, s) in enumerate(log.lines)], column_names=["line_no", "line"])
     timings["inject"] = time.perf_counter() - t
     out(f"{name}: {network}, {hours} h from {start:%Y-%m-%d %H:%M}, {len(log.lines)} lines, "
-        f"{log.attempts} failed attempts")
+        f"{log.attempts} failed attempts, {log.logins} accepted logins")
     out("  e.g.", log.lines[len(log.lines) // 2][1])
     r = rebuild_and_forecast(c, timings)
     per_hour = c.query("SELECT ts, failed FROM ssh_hourly WHERE network = %(n)s AND ts >= toDateTime(%(s)s) ORDER BY ts",
@@ -164,7 +221,7 @@ def inject(c, name, start, hours, seed, out=print):
     out(f"live run {r['run_id']} from {r['origin']}, {r['networks']} networks")
     show(c, network, out)
     return dict(scenario=name, network=network, start=start, hours=hours, lines=len(log.lines),
-                attempts=log.attempts, hourly=[f for _, f in per_hour], run_id=r["run_id"], origin=r["origin"],
+                attempts=log.attempts, logins=log.logins, hourly=[f for _, f in per_hour], run_id=r["run_id"], origin=r["origin"],
                 risk=risk_row(c, network), timings=timings)
 
 
