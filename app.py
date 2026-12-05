@@ -12,7 +12,8 @@ from dotenv import load_dotenv
 load_dotenv()
 from langfuse import get_client  # noqa: E402
 
-from hack import agent, data, forecast, harness, queue  # noqa: E402
+from hack import agent, data, forecast  # noqa: E402
+from soc.agents import harness, queue  # noqa: E402
 
 st.set_page_config(page_title="Ahead of Time", layout="wide")
 st.title("Ahead of Time")

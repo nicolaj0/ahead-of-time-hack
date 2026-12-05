@@ -7,9 +7,10 @@ import time
 
 from langfuse import get_client, observe, propagate_attributes
 
+from hack import agent, forecast
 from soc import observability
 
-from . import agent, context, forecast
+from . import context
 
 HORIZON = 6
 # Closed action list, from cheapest to most disruptive. The order is what "downgrade" means.

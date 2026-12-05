@@ -1,13 +1,12 @@
 """The harness: walk through log time hour by hour, triage every network, open incidents for the ones that trigger.
 
-One pass:  python scripts/replay.py --fixture --ticks 3
-Service:   python scripts/replay.py --fixture --loop      (runs until stopped; see scripts/serve.py)
+One pass:  python -m soc.agents.run --fixture --ticks 3
+Service:   python -m soc.agents.run --fixture --loop   (runs until stopped; see soc/serve.py)
 
 As a service it first processes hours that newly arrived in the data; when there are none, it starts the replay
 window again. Triage is free; agents (Mistral) only run within the token budget and while humans keep up."""
 import argparse
 import os
-import pathlib
 import signal
 import sys
 import time
@@ -15,14 +14,14 @@ import uuid
 
 import pandas as pd
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from dotenv import load_dotenv  # noqa: E402
+from dotenv import load_dotenv
 
 load_dotenv()
 from langfuse import get_client  # noqa: E402
 
-from hack import agent, queue, soc, sources  # noqa: E402
+from hack import agent  # noqa: E402
 from soc import observability  # noqa: E402
+from soc.agents import pipeline, queue, sources  # noqa: E402
 
 p = argparse.ArgumentParser()
 p.add_argument("--fixture", action="store_true", help="synthetic data instead of ClickHouse")
@@ -87,7 +86,7 @@ def open_incident(c, t):
     queue.emit("incident_started", id=key, net=net, t=t.isoformat(), priority=c["priority"])
     before = observability.TOKENS
     try:
-        inc = soc.run_incident(source, net, t, c["history"], c["fc"], run_id, priority=c["priority"],
+        inc = pipeline.run_incident(source, net, t, c["history"], c["fc"], run_id, priority=c["priority"],
                                case_file=queue.case_file(net, t.isoformat()),
                                on_step=lambda name, sec, out: queue.emit("step", id=key, agent=name, seconds=sec, output=out))
     except Exception as e:  # one failed call must not stop the service
@@ -115,35 +114,35 @@ def open_incident(c, t):
 
 def triage(series, t, counts):
     """Rank by risk, code only. P1: possible compromise. P2: forecast escalation. P3: active but not forecast."""
-    signals = source.signals(t, soc.thresholds()["p1_min_failed"])
+    signals = source.signals(t, pipeline.thresholds()["p1_min_failed"])
     start = t - pd.Timedelta(hours=args.history - 1)
     window = lambda net: series[net].loc[start: t] if net in series else pd.Series(
         0.0, index=pd.date_range(start, t, freq="h"))  # a login from a network without a series is still P1
     histories = {net: s.loc[start: t] for net, s in series.items()}
-    active = sorted((n for n, h in histories.items() if soc.is_active(h)),
-                    key=lambda n: -histories[n].iloc[-soc.HORIZON:].sum())
+    active = sorted((n for n, h in histories.items() if pipeline.is_active(h)),
+                    key=lambda n: -histories[n].iloc[-pipeline.HORIZON:].sum())
     scored, unscored = active[: args.max_forecasts], active[args.max_forecasts:]
     candidates = []
     for net in list(signals) + [n for n in scored if n not in signals]:
         history = window(net)
-        fc = soc.predict(history)
-        flag = soc.triggered(history, fc)
+        fc = pipeline.predict(history)
+        flag = pipeline.triggered(history, fc)
         truth = None
         if net in series:
-            ahead = series[net].loc[t + pd.Timedelta(hours=1):].iloc[: soc.HORIZON]
-            recent = history.iloc[-soc.HORIZON:]
-            truth = soc.escalates(recent, ahead) if len(ahead) == soc.HORIZON else None  # read after the forecast
+            ahead = series[net].loc[t + pd.Timedelta(hours=1):].iloc[: pipeline.HORIZON]
+            recent = history.iloc[-pipeline.HORIZON:]
+            truth = pipeline.escalates(recent, ahead) if len(ahead) == pipeline.HORIZON else None  # read after the forecast
         if truth is not None and net in scored:
             # persistence baseline: the last 6 h repeat themselves
-            for name, said in (("timestral", flag), ("persistence", soc.escalates(recent, recent))):
+            for name, said in (("timestral", flag), ("persistence", pipeline.escalates(recent, recent))):
                 counts[name][("t" if said == truth else "f") + ("p" if said else "n")] += 1
         if net in signals or flag:
             candidates.append({"net": net, "priority": "P1" if net in signals else "P2", "history": history, "fc": fc,
                                "truth": truth, "login_at": signals.get(net, {}).get("login_at"),
-                               "last_6h": int(history.iloc[-soc.HORIZON:].sum()), "peak": float(fc["q90"].max())})
+                               "last_6h": int(history.iloc[-pipeline.HORIZON:].sum()), "peak": float(fc["q90"].max())})
     candidates.sort(key=lambda c: (c["priority"], -c["peak"]))
     skipped = [{"net": n, "priority": "P3", "reason": "not forecast: over the per-hour forecast cap",
-                "last_6h": int(histories[n].iloc[-soc.HORIZON:].sum())} for n in unscored if n not in signals]
+                "last_6h": int(histories[n].iloc[-pipeline.HORIZON:].sum())} for n in unscored if n not in signals]
     return active, candidates, skipped
 
 

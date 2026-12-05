@@ -5,7 +5,7 @@ The log never stops growing, so every read is bounded by a time window."""
 import numpy as np
 import pandas as pd
 
-from . import data
+from hack import data
 
 ATTACK_EVENTS = ("failed_password", "invalid_user", "break_in", "auth_failure")
 HOUR = pd.Timedelta(hours=1)

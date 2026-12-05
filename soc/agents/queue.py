@@ -4,7 +4,7 @@ import os
 import pathlib
 import time
 
-DIR = pathlib.Path(os.getenv("SOC_QUEUE_DIR") or pathlib.Path(__file__).resolve().parents[1] / "data" / "soc")
+DIR = pathlib.Path(os.getenv("SOC_QUEUE_DIR") or pathlib.Path(__file__).resolve().parents[2] / "data" / "soc")
 
 
 def _read(name, empty):

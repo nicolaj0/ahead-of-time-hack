@@ -1,20 +1,19 @@
 """Run the whole service: the console on :8501 plus the harness in a loop. Ctrl+C stops both.
 
-Usage: python scripts/serve.py [--fixture] [--sleep S]
+Usage: python -m soc.serve [--fixture] [--sleep S]
 The harness is restarted if it crashes, but not if someone pressed Stop in the console."""
 import argparse
-import pathlib
 import signal
 import subprocess
 import sys
 import time
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from dotenv import load_dotenv  # noqa: E402
+from dotenv import load_dotenv
 
 load_dotenv()
-from hack import harness  # noqa: E402
+from soc.agents import harness  # noqa: E402
+
+ROOT = harness.ROOT
 
 p = argparse.ArgumentParser()
 p.add_argument("--fixture", action="store_true", help="synthetic data instead of ClickHouse")

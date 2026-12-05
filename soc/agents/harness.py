@@ -1,4 +1,4 @@
-"""Start, follow and stop the harness service (scripts/replay.py --loop). It runs as its own process: UI reruns don't touch it."""
+"""Start, follow and stop the harness service (python -m soc.agents.run --loop). It runs as its own process: UI reruns don't touch it."""
 import json
 import os
 import pathlib
@@ -9,7 +9,7 @@ import uuid
 
 from . import queue
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 _procs = {}  # handles of the runs started by this UI server
 
 
@@ -41,7 +41,7 @@ def start(fixture, hours, pace, max_incidents):
     if running():
         return
     run_id = f"replay-{uuid.uuid4().hex[:8]}"
-    cmd = [sys.executable, "-u", str(ROOT / "scripts" / "replay.py"), "--run-id", run_id, "--ticks", str(hours),
+    cmd = [sys.executable, "-u", "-m", "soc.agents.run", "--run-id", run_id, "--ticks", str(hours),
            "--sleep", str(pace), "--max-incidents", str(max_incidents), "--loop"] + (["--fixture"] if fixture else [])
     queue.DIR.mkdir(parents=True, exist_ok=True)
     with open(queue.DIR / "run.log", "w", encoding="utf-8") as log:
