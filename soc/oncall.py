@@ -172,18 +172,12 @@ def feed():
     st.html(look.section("Agent activity", "brain"))
     if trace := harness.loop_trace():
         st.html(view.activity(trace, harness.loop_running()))
-    else:
-        st.caption("Nothing recorded yet.")
 
 
 def loop_now():
     """The live loop in the sidebar, whether or not there is anything to analyse."""
-    live, run = harness.loop_running(), harness.loop_current() or {}
-    status = harness.loop_status()
-    state, head, detail = view.live_summary(status, harness.loop_trace(), live,
-                                            run.get("interval", harness.LOOP_INTERVAL), time.time())
-    st.html(view.loop_ring(status, live, state))
-    st.html(view.ring_note(head, detail, state))
+    live, status = harness.loop_running(), harness.loop_status()
+    st.html(view.loop_ring(status, live, view.live_state(status, live)))
 
 
 def decision(c, live):

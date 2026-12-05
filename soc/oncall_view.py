@@ -67,8 +67,6 @@ STYLE = """<style>
   text-transform:uppercase; color:var(--muted); padding-top:2px}
 .rec.trace li span {min-width:0; overflow-wrap:anywhere}
 .ring img {display:block; width:100%; height:auto}
-.ring-note {font-family:var(--mono); font-size:11px; line-height:1.5; color:var(--muted); text-align:center;
-  overflow-wrap:anywhere}
 .feed {display:flex; flex-direction:column; gap:6px}
 .feed div {display:flex; gap:8px; font-size:12px; line-height:1.4; color:var(--dim)}
 .feed time {flex:none; font-family:var(--mono); font-size:10px; color:var(--faint); padding-top:2px}
@@ -189,27 +187,13 @@ def agent_pills(analysing, now):
         for a in pipeline.AGENTS)
 
 
-def live_summary(status, trace, live, interval, now):
-    """The live loop in one line: (state, headline, detail). state: "off", "busy", "idle" or "error"."""
+def live_state(status, live):
+    """"off", "busy", "idle" or "error": what the ring shows."""
     if not live:
-        return "off", "Paused", "nothing is read and no agent is working"
-    if analysing := status.get("analysing"):
-        if "steps" not in analysing:  # a loop started by older code
-            return "busy", f"Analysing {analysing['net']}", ""
-        current = list(analysing["running"])[-1:]
-        found = [f"{s['agent']}: {s['result']}" for s in analysing["steps"][-1:]]
-        doing = [f"{current[0]} at work, {max(0, now - analysing['started']):.0f} s"] if current else []
-        return "busy", f"Analysing {analysing['net']}", " · ".join(doing + found)
-    if status.get("error"):
-        return "error", "Cannot read the data", status["error"]
-    if "at" not in status:
-        return "idle", "Starting", "waiting for the first read"
-    age = max(0, now - status["at"])
-    detail = [f"next read in {interval - age:.0f} s" if age < interval else "reading now"]
-    if status.get("held"):
-        detail.append(f"{len(status['held'])} held back")
-    detail += [f"last: {e['text']}" for e in [e for e in trace if e["kind"] in ("done", "failed")][-1:]]
-    return "idle", "Watching", " · ".join(detail)
+        return "off"
+    if status.get("analysing"):
+        return "busy"
+    return "error" if status.get("error") else "idle"
 
 
 STATIONS = ("watch", *pipeline.AGENTS)
@@ -297,12 +281,6 @@ def loop_ring(status, live, state):
     return block(f'<img alt="The live loop" src="data:image/svg+xml,{quote(svg)}">', "ring")
 
 
-def ring_note(head, detail, state):
-    """The line under the ring: what changes every second is kept out of the picture."""
-    text = detail if state == "idle" else f"{head} · {detail.split(' · ')[0]}" if detail else head
-    return block(escape(text), "ring-note")
-
-
 def agent_trace(analysing, now):
     """In place of the recommendation while the agents work on this network: who is at work, and what is in."""
     running, pills = analysing["running"], agent_pills(analysing, now)
@@ -312,8 +290,7 @@ def agent_trace(analysing, now):
     doing = f'<li><b>{escape(current)}</b><span class="shimmer">Working…</span></li>' if current else ""
     return block(
         f'<p class="eyebrow">{icon("brain")}Agents at work · {max(0, now - analysing["started"]):.0f} s</p>'
-        f'<h2>Analysing {escape(analysing["net"])}</h2><div class="steps">{pills}</div><ol>{results}{doing}</ol>'
-        "<p>You can already choose a response or escalate.</p>", "rec none trace")
+        f'<h2>Analysing {escape(analysing["net"])}</h2><div class="steps">{pills}</div><ol>{results}{doing}</ol>', "rec none trace")
 
 
 def activity(trace, live, shown=8):
