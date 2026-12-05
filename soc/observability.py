@@ -4,10 +4,12 @@ import hashlib
 import json
 import os
 import pathlib
+import threading
 
 from langfuse import get_client, observe
 
 TOKENS = 0  # Mistral tokens spent by this process (cache hits cost nothing)
+_TOKENS_LOCK = threading.Lock()  # soc.evals runs several incidents at once
 
 
 def cost_of(input_tokens, output_tokens):
@@ -34,14 +36,14 @@ def _message(saved):
 
 
 @observe(as_type="generation", name="mistral", capture_input=False)
-def chat(messages, tools=None, tool_choice=None, json_mode=True, usage=None, max_tokens=None):
+def chat(messages, tools=None, tool_choice=None, json_mode=True, usage=None, max_tokens=None, model=None):
     """One Mistral call, traced with tokens and cost. Returns the message; `usage` (a list) collects the figures.
     Identical requests are answered from a disk cache and cost nothing (SOC_CACHE=0 turns it off)."""
     try:
         from mistralai.client import Mistral  # SDK v3
     except ImportError:
         from mistralai import Mistral  # SDK v1/v2
-    model = os.getenv("MISTRAL_MODEL", "mistral-large-latest")
+    model = model or os.getenv("MISTRAL_MODEL", "mistral-large-latest")
     kwargs = {"model": model, "messages": messages, "temperature": 0.2}
     if tools:
         kwargs.update(tools=tools, tool_choice=tool_choice or "auto")
@@ -63,7 +65,7 @@ def chat(messages, tools=None, tool_choice=None, json_mode=True, usage=None, max
         raise RuntimeError(saved["cut_off"])
     if saved:
         if usage is not None:
-            usage.append({"input": 0, "output": 0, "cost_usd": 0.0, "cached": True})
+            usage.append({"input": 0, "output": 0, "cost_usd": 0.0, "cached": True, "model": model})
         try:
             get_client().update_current_generation(model=model, metadata={"cached": True},
                                                    usage_details={"input": 0, "output": 0})
@@ -80,10 +82,12 @@ def chat(messages, tools=None, tool_choice=None, json_mode=True, usage=None, max
         cached.write_text(json.dumps({"cut_off": error} if truncated else reply), encoding="utf-8")
     tokens = {"input": r.usage.prompt_tokens, "output": r.usage.completion_tokens}
     global TOKENS
-    TOKENS += tokens["input"] + tokens["output"]
+    with _TOKENS_LOCK:
+        TOKENS += tokens["input"] + tokens["output"]
     cost = cost_of(tokens["input"], tokens["output"])
     if usage is not None:
-        usage.append({**tokens, "cost_usd": sum(cost.values()) if cost else None})
+        usage.append({**tokens, "cost_usd": sum(cost.values()) if cost else None,
+                      "model": getattr(r, "model", None) or model})
     try:
         # the model that answered, as the API names it: an alias such as mistral-large-latest is resolved here
         get_client().update_current_generation(model=getattr(r, "model", None) or model, usage_details=tokens,

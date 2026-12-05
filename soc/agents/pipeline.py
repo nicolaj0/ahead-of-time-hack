@@ -247,7 +247,8 @@ def run_incident(source, c, t, run_id="adhoc", on_step=None, case_file=()):
         costs = [u["cost_usd"] for u in usage if u["cost_usd"] is not None]
         run = {"llm_calls": sum(not u.get("cached") for u in usage), "cached_calls": sum(bool(u.get("cached")) for u in usage),
                "input_tokens": sum(u["input"] for u in usage), "output_tokens": sum(u["output"] for u in usage),
-               "cost_usd": round(sum(costs), 6) if costs else None}
+               "cost_usd": round(sum(costs), 6) if costs else None,
+               "models": sorted({u["model"] for u in usage})}
         lf = get_client()
         _span(metadata=run)
         trace_id = lf.get_current_trace_id()

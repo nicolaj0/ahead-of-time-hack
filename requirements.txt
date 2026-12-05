@@ -1,6 +1,6 @@
 mistralai
 clickhouse-connect
-langfuse
+langfuse>=5.3,<6
 pandas
 numpy
 streamlit
