@@ -41,6 +41,19 @@ def summarize(history, fc, bt=None, lookback=28):
     return facts
 
 
+def text_of(content):
+    """Text of a Mistral answer. Reasoning models (Magistral, recent Large) return a list of chunks:
+    "thinking" chunks, then "text" chunks; only the text is the answer."""
+    if isinstance(content, str) or content is None:
+        return content or ""
+    parts = []
+    for chunk in content:
+        kind = getattr(chunk, "type", None) or (chunk.get("type") if isinstance(chunk, dict) else None)
+        if kind == "text":
+            parts.append(getattr(chunk, "text", None) or (chunk.get("text", "") if isinstance(chunk, dict) else ""))
+    return "".join(parts)
+
+
 @observe(as_type="generation", name="mistral")
 def _ask_mistral(messages):
     try:
@@ -55,7 +68,7 @@ def _ask_mistral(messages):
             "input": r.usage.prompt_tokens, "output": r.usage.completion_tokens})
     except Exception:
         pass
-    return r.choices[0].message.content
+    return text_of(r.choices[0].message.content)
 
 
 def _mock(facts):

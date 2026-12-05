@@ -48,7 +48,10 @@ def check_mistral():
     large = sorted(m.id for m in c.models.list().data if "large" in m.id)
     model = os.getenv("MISTRAL_MODEL", "mistral-large-latest")
     r = c.chat.complete(model=model, messages=[{"role": "user", "content": "Just answer: OK"}])
-    return f"{model} answers \"{r.choices[0].message.content.strip()}\" | large models: {large}"
+    content = r.choices[0].message.content
+    if not isinstance(content, str):  # reasoning models: list of chunks, the answer is in the "text" ones
+        content = "".join(getattr(c, "text", "") or "" for c in content if getattr(c, "type", "") == "text")
+    return f"{model} answers \"{content.strip()}\" | large models: {large}"
 
 
 def check_clickhouse():
