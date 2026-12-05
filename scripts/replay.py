@@ -22,6 +22,7 @@ load_dotenv()
 from langfuse import get_client  # noqa: E402
 
 from hack import agent, queue, soc, sources  # noqa: E402
+from soc import observability  # noqa: E402
 
 p = argparse.ArgumentParser()
 p.add_argument("--fixture", action="store_true", help="synthetic data instead of ClickHouse")
@@ -50,7 +51,7 @@ processed_until = None
 
 
 def tokens_used():
-    return queue.spent_today() if args.loop else agent.TOKENS
+    return queue.spent_today() if args.loop else observability.TOKENS
 
 
 def hold_reason(priority):
@@ -84,7 +85,7 @@ def open_incident(c, t):
     global opened, failed, failures_in_a_row, paused_until
     net, key = c["net"], f"{run_id}-{opened + failed + 1}"
     queue.emit("incident_started", id=key, net=net, t=t.isoformat(), priority=c["priority"])
-    before = agent.TOKENS
+    before = observability.TOKENS
     try:
         inc = soc.run_incident(source, net, t, c["history"], c["fc"], run_id, priority=c["priority"],
                                case_file=queue.case_file(net, t.isoformat()),
@@ -98,7 +99,7 @@ def open_incident(c, t):
         print(f"  {t:%m-%d %H:00} {net}: {message}", flush=True)
         return "agents failed"
     finally:
-        queue.add_spend(agent.TOKENS - before)  # failed incidents spend tokens too
+        queue.add_spend(observability.TOKENS - before)  # failed incidents spend tokens too
     opened, failures_in_a_row = opened + 1, 0
     if c["truth"] is not None and inc["trace_id"]:
         get_client().create_score(name="escalation_correct", value=int(c["truth"]), data_type="BOOLEAN",
@@ -217,7 +218,7 @@ while True:
     time.sleep(max(args.sleep, 1))
 
 queue.emit("run_finished", opened=opened, failed=failed)
-print(f"\n{opened} incidents queued, {failed} failed, {agent.TOKENS} Mistral tokens (budget {args.token_budget})")
+print(f"\n{opened} incidents queued, {failed} failed, {observability.TOKENS} Mistral tokens (budget {args.token_budget})")
 if args.fixture:
     print("SYNTHETIC data: these figures say nothing about real performance.")
 print("Nothing was executed. Review the queue: streamlit run app.py")

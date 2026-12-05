@@ -7,6 +7,8 @@ import time
 
 from langfuse import get_client, observe, propagate_attributes
 
+from soc import observability
+
 from . import agent, context, forecast
 
 HORIZON = 6
@@ -92,7 +94,7 @@ accepted logins, say first that they must be checked (legitimate user or comprom
 
 def _parse(message):
     try:
-        out = json.loads(agent.text_of(message))
+        out = json.loads(agent.text_of(message.content))
         return out if isinstance(out, dict) else {}
     except (json.JSONDecodeError, TypeError):
         return {}
@@ -107,7 +109,7 @@ def _budgeted(payload, budget):
 
 def _ask(name, system, payload, usage):
     payload = _budgeted(payload, context.BUDGET[name])
-    return _parse(agent.chat([{"role": "system", "content": system}, {"role": "user", "content": json.dumps(payload)}],
+    return _parse(observability.chat([{"role": "system", "content": system}, {"role": "user", "content": json.dumps(payload)}],
                              usage=usage, max_tokens=context.max_output(name)))
 
 
@@ -137,7 +139,7 @@ def orchestrator(net, t, tools, usage, priority="P2", case_file=()):
         for _ in range(3):
             if len(results) == len(tools):
                 break
-            reply = agent.chat(messages, tools=TOOLS, tool_choice="any", json_mode=False, usage=usage, max_tokens=cap_out)
+            reply = observability.chat(messages, tools=TOOLS, tool_choice="any", json_mode=False, usage=usage, max_tokens=cap_out)
             messages.append(reply.model_dump(mode="json", exclude_none=True))
             for call in reply.tool_calls or []:
                 name = call.function.name
@@ -146,7 +148,7 @@ def orchestrator(net, t, tools, usage, priority="P2", case_file=()):
         missing = {n: run(n) for n in tools if n not in results}  # the critic needs both, asked for or not
         if missing:
             messages.append({"role": "user", "content": f"Missing facts: {json.dumps(missing)}"})
-        out = _parse(agent.chat(messages, tools=TOOLS, tool_choice="none", usage=usage, max_tokens=cap_out))
+        out = _parse(observability.chat(messages, tools=TOOLS, tool_choice="none", usage=usage, max_tokens=cap_out))
     invalid = out.get("action") not in ACTIONS
     if invalid:
         out = {"action": "monitor", "confidence": "low",
