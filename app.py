@@ -87,7 +87,7 @@ def forecast_lab():
 console.sidebar()
 was_running = harness.running()
 every = 1 if was_running else None
-st.fragment(console.header, run_every=every)(was_running)
+st.fragment(console.header, run_every=every or 3)(was_running)  # also notices a restart by soc.serve
 triage_tab, activity_tab, lab_tab = st.tabs(["Triage", "Activity", "Forecast lab"], key="tab", on_change="rerun")
 with triage_tab:
     st.fragment(console.triage, run_every=every)()

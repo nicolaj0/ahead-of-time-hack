@@ -29,10 +29,23 @@ def incidents():
     return _read("queue.json", [])
 
 
-def reset():
-    _write("queue.json", [])
-    _write("decisions.json", {})
-    (DIR / "events.jsonl").unlink(missing_ok=True)
+def lock():
+    """Exclusive lock on this queue directory for a harness: the open file, or None if another one holds it."""
+    DIR.mkdir(parents=True, exist_ok=True)
+    f = open(DIR / "harness.lock", "a")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
 
 
 def emit(kind, **fields):
@@ -43,7 +56,7 @@ def emit(kind, **fields):
 
 
 def start_log(kind, **fields):
-    """New run: the event log starts again; incidents and decisions are left alone."""
+    """New run: the event log starts again; incidents and decisions are never erased."""
     (DIR / "events.jsonl").unlink(missing_ok=True)
     emit(kind, **fields)
 
@@ -112,7 +125,7 @@ def case_file(net, before, last=3):
 
 
 def spent_today():
-    """Mistral tokens spent by the service in the current 24 h window; survives restarts and reset()."""
+    """Mistral tokens spent by the harness in the current 24 h window; survives restarts."""
     s = _read("spend.json", None)
     return s["tokens"] if s and time.time() - s["since"] < 86400 else 0
 
