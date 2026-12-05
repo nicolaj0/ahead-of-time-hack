@@ -99,8 +99,9 @@ def verdict(d):
 
 def choose(label, c, choice, incident, key, **kw):
     if st.button(label, key=key, width="stretch", **kw):
+        score = st.session_state.get(f"score-{c['id']}")
         decide(c, choice, st.session_state.get(f"note-{c['id']}", ""), incident,
-               st.session_state.get(f"score-{c['id']}"))
+               score if isinstance(score, int) else None)  # "–": left unrated
         st.rerun(scope="fragment")
 
 
@@ -194,7 +195,8 @@ def decision(c, live):
             incident = risk.stored_incident(c["id"])
             if incident:
                 st.html(view.recommendation(c, incident, f"{VERB[incident['action']]} {c['net']}"))
-                st.pills("Rate this recommendation (0–10, optional)", range(11), key=f"score-{c['id']}")
+                st.select_slider("Rate this recommendation (optional)", ["–", *range(11)], value="–",
+                                 key=f"score-{c['id']}")
                 choose(APPROVE[incident["action"]], c, incident["action"], incident, f"approve-{c['id']}",
                        type="primary")
             else:

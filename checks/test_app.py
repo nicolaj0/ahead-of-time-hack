@@ -90,7 +90,7 @@ assert "3 high, act now" in page(at) and "SYNTHETIC DATA" in page(at) and "mock 
 assert len(keyed(at, "focus-")) == 2 and len(keyed(at, "approve-")) == 1 and len(keyed(at, "pick-")) == 2
 first = keyed(at, "approve-")[0].key.removeprefix("approve-")
 assert keyed(at, "pick-block-")[0].disabled  # a network with accepted logins is never blocked
-[p for p in at.button_group if p.key == f"score-{first}"][0].set_value(7).run()
+at.select_slider(key=f"score-{first}").set_value(7).run()
 keyed(at, "approve-")[0].click().run()
 assert not at.exception, at.exception
 assert recorded()[first]["score"] == 7, recorded()
@@ -128,7 +128,7 @@ def restart():
 os.environ.update(MISTRAL_MOCK="", MISTRAL_API_KEY="")
 at = until(restart(), lambda at: "MISTRAL_API_KEY is not set" in page(at))
 assert "Nothing is recommended" in page(at) and "MISTRAL_API_KEY is not set" in page(at), page(at)[-2000:]
-assert not [p for p in at.button_group if p.key.startswith("score-")]  # nothing to rate
+assert not [p for p in at.select_slider if p.key.startswith("score-")]  # nothing to rate
 assert not keyed(at, "approve-") and keyed(at, "retry-") and len(keyed(at, "pick-")) == 3 and keyed(at, "escalate-")
 loop(at, "stop")
 assert keyed(at, "retry-")[0].disabled  # nobody to ask while the loop is stopped
