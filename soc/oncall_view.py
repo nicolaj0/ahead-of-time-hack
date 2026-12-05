@@ -222,15 +222,14 @@ def _point(turn, radius):
     return 150 + radius * math.cos(a), 112 + radius * math.sin(a)
 
 
-def _jagged(first, last):
-    """The ragged edge between two stations: the same teeth every time, so the ring does not move when redrawn."""
-    teeth = (0, 5, -3, 2, -6, 4, -2, 0)
-    return " ".join("{:.1f},{:.1f}".format(*_point(first + (last - first) * i / (len(teeth) - 1), 72 + t))
-                    for i, t in enumerate(teeth))
+def _arc(first, last, radius=72):
+    """The smooth stretch of ring between two turns, as an SVG path."""
+    (x1, y1), (x2, y2) = _point(first, radius), _point(last, radius)
+    return f"M{x1:.1f} {y1:.1f}A{radius} {radius} 0 0 1 {x2:.1f} {y2:.1f}"
 
 
 def ring_svg(state, done, running):
-    """The loop as a ring: watching and the five agents as stations, ragged lines between them. It depends only on
+    """The loop as a ring: watching and the five agents as stations, fine arcs between them. It depends only on
     who is done and who is at work, never on the clock: the picture is replaced at a change only, so its animations
     run on smoothly."""
     n, current = len(STATIONS), (list(running)[-1] if running else "watch" if state == "idle" else None)
@@ -244,8 +243,8 @@ def ring_svg(state, done, running):
         into = kinds[after]  # the edge leading to the next station
         edge = AMBER if into == "run" and state == "busy" else DIM if into == "done" else EDGE
         flow = ' class="flow"' if into == "run" and state == "busy" else ""
-        parts.append(f'<polyline{flow} points="{_jagged(turn, turn + 1 / n)}" fill="none" stroke="{edge}" '
-                     'stroke-width="1.2"/>')
+        parts.append(f'<path{flow} d="{_arc(turn + .022, turn + 1 / n - .022)}" fill="none" stroke="{edge}" '
+                     'stroke-width="1.3" stroke-linecap="round"/>')
         parts.append(f'<line x1="150" y1="112" x2="{x:.1f}" y2="{y:.1f}" stroke="{EDGE}" stroke-width=".6" '
                      'stroke-dasharray="1 4"/>')
         kind = kinds[name]
@@ -255,17 +254,26 @@ def ring_svg(state, done, running):
             parts.append(f'<circle class="spin" cx="{x:.1f}" cy="{y:.1f}" r="9" fill="none" stroke="{AMBER}" '
                          f'stroke-dasharray="5 4" style="transform-origin:{x:.1f}px {y:.1f}px"/>')
         fill = colour[kind] if kind != "wait" else "#121212"
-        parts.append(f'<path d="M{x:.1f} {y - 5:.1f}l5 5-5 5-5-5z" fill="{fill}" stroke="{colour[kind]}"/>')
+        parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="{fill}" stroke="{colour[kind]}" stroke-width="1.2"/>')
         lx, ly = _point(turn, 93)
         anchor = "middle" if abs(lx - 150) < 10 else "start" if lx > 150 else "end"
         label_text = {"orchestrator": "ORCH", "watch": "WATCH"}.get(name, name.upper())
         parts.append(f'<text x="{lx:.1f}" y="{ly + 3:.1f}" text-anchor="{anchor}" fill="{colour[kind]}">'
                      f"{label_text}</text>")
-    ring = " ".join(_jagged(i / n, (i + 1) / n) for i in range(n))
+    for i in range(72):  # a fine scale inside the ring, longer at every station
+        long = i % (72 // n) == 0
+        (x1, y1), (x2, y2) = _point(i / 72, 62 if long else 64.5), _point(i / 72, 67)
+        parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                     f'stroke="{FAINT if long else EDGE}" stroke-width=".7"/>')
+    parts.append(f'<circle cx="150" cy="112" r="78" fill="none" stroke="{EDGE}" stroke-width=".5" '
+                 'stroke-dasharray="1 3"/>')
+    parts.append(f'<circle class="orbit" cx="150" cy="112" r="50" fill="none" stroke="{FAINT}" stroke-width=".7" '
+                 'stroke-dasharray="40 18 6 18"/>')
     if state in ("idle", "busy"):  # a soft light that travels round the whole ring
         for width, alpha in ((6, .10), (3, .22), (1.4, .75)):
-            parts.append(f'<polygon class="shim" points="{ring}" pathLength="100" fill="none" stroke="#ffe2a6" '
-                         f'stroke-width="{width}" stroke-opacity="{alpha}" stroke-dasharray="9 91"/>')
+            parts.append(f'<circle class="shim" cx="150" cy="112" r="72" pathLength="100" fill="none" '
+                         f'stroke="#ffe2a6" stroke-width="{width}" stroke-opacity="{alpha}" stroke-dasharray="9 91" '
+                         'stroke-linecap="round" transform="rotate(-90 150 112)"/>')
     middle = {"off": "PAUSED", "error": "NO DATA", "idle": "WATCHING"}.get(state, (current or "").upper())
     hot = AMBER if state in ("idle", "busy") else "#ff6b63" if state == "error" else FAINT
     parts.append(f'<circle class="core" cx="150" cy="112" r="40" fill="#0f0f0f" stroke="{EDGE}"/>')
@@ -276,6 +284,7 @@ def ring_svg(state, done, running):
              "@keyframes halo{0%,100%{opacity:.08}50%{opacity:.32}}.halo{animation:halo 2.2s ease-in-out infinite}"
              "@keyframes spin{to{transform:rotate(360deg)}}.spin{animation:spin 6s linear infinite}"
              "@keyframes core{50%{stroke:#6a5224}}.core{animation:core 3.6s ease-in-out infinite}"
+             ".orbit{transform-origin:150px 112px;animation:spin 24s linear infinite}"
              "@media (prefers-reduced-motion:reduce){*{animation:none!important}}")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 224"><style>{style}</style>'
             f'{"".join(parts)}</svg>')
