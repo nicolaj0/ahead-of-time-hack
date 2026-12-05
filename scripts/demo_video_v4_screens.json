@@ -1,0 +1,33 @@
+{
+  "_comment": "Real screens for demo_video_v4.py --screens <dir>. Coordinates in source pixels: from/to = crop at the start/end of the still, box = highlight. '@terminal' is drawn by the script (reconstruction). Cowrie card: ClickHouse Cloud fed by a local honeypot; the agents' panel was still empty at capture time, so it is cropped out. Langfuse and console stills: same crops as v3.",
+  "scenes": {
+    "q1": [
+      {"image": "@terminal", "from": [0, 0, 1600, 900], "to": [0, 200, 1600, 900],
+       "caption": "A real SSH honeypot, broken into on purpose", "source": "reconstruction"},
+      {"image": "cowrie_p1.png", "from": [125, 105, 1528, 345], "to": [125, 180, 1528, 345], "box": [140, 195, 1515, 335],
+       "caption": "About 20 s later: P1, a login got through", "source": "ClickHouse Cloud · live honeypot"},
+      {"image": "cowrie_p1.png", "from": [1100, 365, 1510, 640], "to": [1105, 370, 1505, 635], "box": [1126, 412, 1491, 628], "max_scale": 2.2,
+       "caption": "Block greyed out: real logins on this network", "source": "ClickHouse Cloud · live honeypot"}
+    ],
+    "q3": [
+      {"image": "lf1_tree.jpg", "mask": [[734, 334, 762, 368]], "from": [205, 160, 900, 678], "to": [205, 200, 760, 678], "box": [212, 212, 592, 678],
+       "caption": "Mistral Large 4 agents: orchestrator, tools, critic, drafter", "source": "real trace · Mistral agents"},
+      {"image": "lf5_critic_range.jpg", "mask": [[1024, 494, 1052, 526]], "from": [600, 280, 1482, 678], "to": [610, 300, 1460, 678], "box": [628, 315, 1440, 432],
+       "caption": "The critic reads counts and the forecast range", "source": "real trace · Mistral agents"},
+      {"image": "con1_decision.png", "from": [470, 470, 1730, 745], "to": [490, 590, 1340, 725], "box": [521, 606, 1305, 664],
+       "caption": "Julien decides: approve, another response, or escalate", "source": "console"},
+      {"image": "con2_recorded.png", "from": [1543, 70, 1880, 148], "to": [1543, 70, 1880, 148], "max_scale": 2.6,
+       "caption": "Recorded. Nothing was executed.", "source": "console"}
+    ],
+    "langfuse": [
+      {"image": "lf1_tree.jpg", "mask": [[734, 334, 762, 368]], "from": [205, 45, 1482, 678], "to": [205, 45, 1300, 600],
+       "caption": "Langfuse: one incident, one trace", "source": "real trace · Mistral agents"},
+      {"image": "lf2_generation.jpg", "from": [600, 160, 1482, 400], "to": [600, 165, 1200, 232], "box": [612, 205, 1140, 230],
+       "caption": "Each Mistral call: model, tokens", "source": "real trace · Mistral agents"},
+      {"image": "lf7_timeline.jpg", "from": [205, 40, 1482, 520], "to": [205, 160, 610, 515], "box": [210, 255, 600, 510],
+       "caption": "Latency of each agent and each call", "source": "real trace · Mistral agents"},
+      {"image": "lf6_scores.jpg", "from": [600, 330, 1482, 470], "to": [640, 340, 1300, 465], "box": [648, 380, 1250, 462],
+       "caption": "Evals on the trace: critic_downgraded, human_validation, escalation_correct", "source": "real trace · Mistral agents"}
+    ]
+  }
+}
