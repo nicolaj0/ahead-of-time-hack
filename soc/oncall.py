@@ -255,6 +255,8 @@ def sidebar():
     with st.sidebar:
         running, run = harness.loop_running(), harness.loop_current()
         st.html(look.section("Live loop", "radar"))
+        st.html(view.STYLE)  # the sidebar is drawn before the screen
+        st.fragment(loop_now, run_every=1 if running else None)()
         with st.container(key="oncall-run"):  # one of the two is always off: the other carries the weight
             c1, c2 = st.columns([3, 2])
             if c1.button("Start", key="loop-start", type="primary", disabled=running, width="stretch"):
@@ -265,8 +267,6 @@ def sidebar():
                 st.rerun()
         if run and not running and not run.get("stopped"):
             st.error(f"The live loop ended by itself:\n\n{harness.log_tail(3, 'oncall.log')}")
-        st.html(view.STYLE)  # the sidebar is drawn before the screen
-        st.fragment(loop_now, run_every=1 if running else None)()
         st.fragment(feed, run_every=2 if running else None)()
 
 
