@@ -35,6 +35,8 @@ p.add_argument("--token-budget", type=int, default=int(os.getenv("SOC_TOKEN_BUDG
 p.add_argument("--p1-reserve", type=float, default=float(os.getenv("SOC_P1_RESERVE") or 0.2),
                help="share of the token budget kept for possible compromises")
 p.add_argument("--cooldown", type=int, default=6, help="hours before the same network can reopen an incident")
+p.add_argument("--fresh-net", help="analyse this network again even if an earlier run already did (demo panel)")
+p.add_argument("--force-net", help="open an incident for this network whatever its level (demo panel)")
 p.add_argument("--run-id", help="set by the console to follow the run it started")
 args = p.parse_args()
 signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))  # exit cleanly, so pending traces are flushed
@@ -72,12 +74,16 @@ def hold_reason(priority):
 
 def duplicate_reason(c, t):
     """Why this candidate is already covered, or None."""
+    earlier = queue.incidents()
+    if c["net"] in (args.fresh_net, args.force_net):  # injected again: what earlier runs saw was other data
+        earlier = [i for i in earlier if i["run_id"] == run_id]
+    waiting = {i["id"] for i in queue.pending()}
     if c["priority"] == "P1":  # each successful login is reported once; a newer one opens a new incident
-        seen = any(i["net"] == c["net"] and i.get("login_at") == c["login_at"] for i in queue.incidents())
+        seen = any(i["net"] == c["net"] and i.get("login_at") == c["login_at"] for i in earlier)
         return "this login is already reported" if seen else None
-    if any(i["net"] == c["net"] and i["t"] == t.isoformat() for i in queue.incidents()):
+    if any(i["net"] == c["net"] and i["t"] == t.isoformat() for i in earlier):
         return "this hour is already analysed"
-    if any(i["net"] == c["net"] for i in queue.pending()):
+    if any(i["net"] == c["net"] and i["id"] in waiting for i in earlier):
         return "already waiting for you"
     if c["net"] in analysed and t < analysed[c["net"]] + pd.Timedelta(hours=args.cooldown):
         return "analysed recently, or earlier in this run"
@@ -135,6 +141,10 @@ def triage(t):
         candidates.append({**base, "priority": "P1", "login_at": s["login_at"]})
     act = [c for c in flagged.values() if c["level"] == "act" and c["net"] not in signals]
     candidates += [{**c, "priority": "P2"} for c in sorted(act, key=lambda c: -c["forecast"]["q90"].sum())]
+    if args.force_net and all(c["net"] != args.force_net for c in candidates):
+        asked = flagged.get(args.force_net) or source.candidate(t, args.force_net)
+        flagged.pop(args.force_net, None)  # analysed, so not only listed to watch
+        candidates.insert(0, {**asked, "priority": "P2"})
     watch = [{"net": c["net"], "next_6h_q90": round(float(c["forecast"]["q90"].sum())), "last_6h": c["last_6h"]}
              for c in flagged.values() if c["level"] == "watch" and c["net"] not in signals]
     return candidates, sorted(watch, key=lambda w: -w["next_6h_q90"])
