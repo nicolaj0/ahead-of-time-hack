@@ -212,20 +212,13 @@ whatever the models say.
 
 **From the console** (`soc/demo_panel.py`, off on synthetic data), sidebar button **Simulate attack**, which opens the **Demo: simulated attack** modal:
 
-On both views the modal asks what the agents do after the inject:
+The modal only loads the data. The **On call** live loop does the rest: it has the agents analyse the injected network
+if it reaches `act` or shows a possible compromise, and the recommendation appears on **On call**. A network that
+stays at `ok` or `watch` gets none. While the loop is paused the modal says so; it does not start it.
 
-| Agents | Harness pass on the injected hour |
-|---|---|
-| Run the agents on it (default) | yes: an incident for `act` or a possible compromise |
-| Run the agents even if it stays quiet | yes, and the simulated network gets a recommendation at `ok` or `watch` too |
-| Only load the data | no (the **On call** view still analyses an `act` network by itself) |
-
-1. Pick a scenario (escalation for an `act` row, backup_job for a false positive) and an agents option, click
-   **Inject attack**. It stops the replay if one runs, injects (same work as the CLI, ~5 s), shows the network's level,
-   runs the pass and stops it; the modal and the sidebar say what came of it, and the incident is in **Agent replay**,
-   Triage. A network injected again after a Reset is analysed again. A replay that was stopped for the rebuild is then
-   started again from its first hour. If a harness this console did not start (`soc.serve`) holds the queue, the panel
-   says so and that harness picks the hour up at the end of its current pass.
+1. Pick a scenario (escalation for an `act` row, backup_job for a false positive) and click **Inject attack**. It
+   stops a running replay and live loop, injects (same work as the CLI, ~5 s), shows the network's level, and starts
+   again what it stopped (a replay from its first hour).
 2. While simulated lines are loaded, a **SIMULATED ATTACK LOADED** banner stays above the tabs, for every user of
    this ClickHouse service. One scenario at a time: Inject is disabled until Reset.
 3. On any host other than `localhost`, both buttons stay disabled until you tick the shared-service checkbox
@@ -233,7 +226,7 @@ On both views the modal asks what the agents do after the inject:
 4. **Click Reset after the demo** (or `python -m soc.simulate --reset`): the simulated lines stay until then, and
    the full backtest refuses to run while they are loaded.
 
-`checks/test_demo_panel.py [escalation|backup_job|compromise|burst] [run|force|none]` runs these clicks headless on a
+`checks/test_demo_panel.py [escalation|backup_job|compromise|burst]` runs these clicks headless on a
 local ClickHouse only, and always resets. `checks/test_scenarios.py` injects every scenario in turn, runs the mock
 agents on it as the harness triages it and checks the outcome in the table above (local ClickHouse only, always resets).
 
