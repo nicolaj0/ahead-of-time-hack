@@ -212,11 +212,28 @@ def _arc(first, last, radius=72):
     return f"M{x1:.1f} {y1:.1f}A{radius} {radius} 0 0 1 {x2:.1f} {y2:.1f}"
 
 
-def ring_svg(state, done, running):
+def current_station(state, running):
+    """Where the loop is now: the agent that began last, "watch" while it rests, else None."""
+    return list(running)[-1] if running else "watch" if state == "idle" else None
+
+
+def _move(came, to):
+    """The way from one station to another, the short way round: a line that draws itself once, led by a point."""
+    first, last = STATIONS.index(came) / len(STATIONS), STATIONS.index(to) / len(STATIONS)
+    (x1, y1), (x2, y2) = _point(first, 72), _point(last, 72)
+    way = f"M{x1:.1f} {y1:.1f}A72 72 0 0 {int((last - first) % 1 <= .5)} {x2:.1f} {y2:.1f}"
+    return (f'<path class="draw" d="{way}" pathLength="100" fill="none" stroke="#ffe2a6" stroke-width="2.4" '
+            'stroke-linecap="round"/>'
+            f'<circle r="3.5" fill="#fff"><animateMotion path="{way}" dur=".9s" fill="freeze" calcMode="spline" '
+            'keyTimes="0;1" keySplines=".4 0 .2 1"/><animate attributeName="opacity" values="1;1;0" '
+            'keyTimes="0;.8;1" dur="1.2s" fill="freeze"/></circle>')
+
+
+def ring_svg(state, done, running, came=None):
     """The loop as a ring: watching and the five agents as stations, fine arcs between them. It depends only on
-    who is done and who is at work, never on the clock: the picture is replaced at a change only, so its animations
-    run on smoothly."""
-    n, current = len(STATIONS), (list(running)[-1] if running else "watch" if state == "idle" else None)
+    who is done, who is at work and where the loop came from, never on the clock: the picture is replaced at a change
+    only, and the move from the last station to this one plays once."""
+    n, current = len(STATIONS), current_station(state, running)
     kinds = {s: "run" if s in running or s == current else "done" if s in done or (s == "watch" and state == "busy")
              else "wait" for s in STATIONS}
     colour = {"run": AMBER, "done": DIM, "wait": FAINT}
@@ -226,8 +243,7 @@ def ring_svg(state, done, running):
         x, y = _point(turn, 72)
         into = kinds[after]  # the edge leading to the next station
         edge = AMBER if into == "run" and state == "busy" else DIM if into == "done" else EDGE
-        flow = ' class="flow"' if into == "run" and state == "busy" else ""
-        parts.append(f'<path{flow} d="{_arc(turn + .022, turn + 1 / n - .022)}" fill="none" stroke="{edge}" '
+        parts.append(f'<path d="{_arc(turn + .022, turn + 1 / n - .022)}" fill="none" stroke="{edge}" '
                      'stroke-width="1.3" stroke-linecap="round"/>')
         parts.append(f'<line x1="150" y1="112" x2="{x:.1f}" y2="{y:.1f}" stroke="{EDGE}" stroke-width=".6" '
                      'stroke-dasharray="1 4"/>')
@@ -235,8 +251,8 @@ def ring_svg(state, done, running):
         if kind == "run":
             parts.append(f'<circle class="halo" cx="{x:.1f}" cy="{y:.1f}" r="11" fill="{AMBER}"/>')
         if name == current:
-            parts.append(f'<circle class="spin" cx="{x:.1f}" cy="{y:.1f}" r="9" fill="none" stroke="{AMBER}" '
-                         f'stroke-dasharray="5 4" style="transform-origin:{x:.1f}px {y:.1f}px"/>')
+            parts.append(f'<circle class="arrive" cx="{x:.1f}" cy="{y:.1f}" r="9" fill="none" stroke="{AMBER}" '
+                         f'style="transform-origin:{x:.1f}px {y:.1f}px"/>')
         fill = colour[kind] if kind != "wait" else "#121212"
         parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="{fill}" stroke="{colour[kind]}" stroke-width="1.2"/>')
         lx, ly = _point(turn, 93)
@@ -251,34 +267,29 @@ def ring_svg(state, done, running):
                      f'stroke="{FAINT if long else EDGE}" stroke-width=".7"/>')
     parts.append(f'<circle cx="150" cy="112" r="78" fill="none" stroke="{EDGE}" stroke-width=".5" '
                  'stroke-dasharray="1 3"/>')
-    parts.append(f'<circle class="orbit" cx="150" cy="112" r="50" fill="none" stroke="{FAINT}" stroke-width=".7" '
-                 'stroke-dasharray="40 18 6 18"/>')
-    if state in ("idle", "busy"):  # a soft light that travels round the whole ring
-        for width, alpha in ((6, .10), (3, .22), (1.4, .75)):
-            parts.append(f'<circle class="shim" cx="150" cy="112" r="72" pathLength="100" fill="none" '
-                         f'stroke="#ffe2a6" stroke-width="{width}" stroke-opacity="{alpha}" stroke-dasharray="9 91" '
-                         'stroke-linecap="round" transform="rotate(-90 150 112)"/>')
+    if came and current and came != current:
+        parts.append(_move(came, current))
     middle = {"off": "PAUSED", "error": "NO DATA", "idle": "WATCHING"}.get(state, (current or "").upper())
     hot = AMBER if state in ("idle", "busy") else "#ff6b63" if state == "error" else FAINT
     parts.append(f'<circle class="core" cx="150" cy="112" r="40" fill="#0f0f0f" stroke="{EDGE}"/>')
     parts.append(f'<text x="150" y="115" text-anchor="middle" fill="{hot}" class="mid">{escape(middle)}</text>')
     style = ("text{font:600 9px ui-monospace,Menlo,monospace;letter-spacing:.08em}.mid{font-size:9px}"
-             "@keyframes shim{to{stroke-dashoffset:-100}}.shim{animation:shim 5s linear infinite}"
-             "@keyframes flow{to{stroke-dashoffset:-14}}.flow{stroke-dasharray:4 3;animation:flow .9s linear infinite}"
+             "@keyframes draw{0%{stroke-dashoffset:100;opacity:1}65%{stroke-dashoffset:0;opacity:1}"
+             "100%{stroke-dashoffset:0;opacity:0}}.draw{stroke-dasharray:100;animation:draw 1.5s ease-in-out both}"
+             "@keyframes arrive{from{transform:scale(2.2);opacity:0}}.arrive{animation:arrive .6s ease-out .7s both}"
              "@keyframes halo{0%,100%{opacity:.08}50%{opacity:.32}}.halo{animation:halo 2.2s ease-in-out infinite}"
-             "@keyframes spin{to{transform:rotate(360deg)}}.spin{animation:spin 6s linear infinite}"
              "@keyframes core{50%{stroke:#6a5224}}.core{animation:core 3.6s ease-in-out infinite}"
-             ".orbit{transform-origin:150px 112px;animation:spin 24s linear infinite}"
              "@media (prefers-reduced-motion:reduce){*{animation:none!important}}")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 224"><style>{style}</style>'
             f'{"".join(parts)}</svg>')
 
 
-def loop_ring(status, live, state):
-    """The ring as an image: its own document, so its styles and animations stay inside it."""
+def loop_ring(status, live, state, came=None, move=0):
+    """The ring as an image: its own document, so its styles and animations stay inside it. `move` numbers the changes
+    of station: a picture seen before is then still a new one, and its move plays again."""
     analysing = (status.get("analysing") or {}) if live else {}
-    svg = ring_svg(state, {s["agent"] for s in analysing.get("steps", [])}, list(analysing.get("running", {})))
-    return block(f'<img alt="The live loop" src="data:image/svg+xml,{quote(svg)}">', "ring")
+    svg = ring_svg(state, {s["agent"] for s in analysing.get("steps", [])}, list(analysing.get("running", {})), came)
+    return block(f'<img alt="The live loop" src="data:image/svg+xml,{quote(svg + f"<!--{move}-->")}">', "ring")
 
 
 def agent_trace(analysing, now):

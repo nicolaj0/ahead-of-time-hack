@@ -177,7 +177,13 @@ def feed():
 def loop_now():
     """The live loop in the sidebar, whether or not there is anything to analyse."""
     live, status = harness.loop_running(), harness.loop_status()
-    st.html(view.loop_ring(status, live, view.live_state(status, live)))
+    state = view.live_state(status, live)
+    here = view.current_station(state, list((status.get("analysing") or {}).get("running", {})))
+    came, at, move = st.session_state.get("oncall_ring", (None, None, 0))
+    if here != at:
+        came, at, move = at, here, move + 1
+        st.session_state["oncall_ring"] = (came, at, move)
+    st.html(view.loop_ring(status, live, state, came, move))
 
 
 def decision(c, live):
