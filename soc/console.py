@@ -58,30 +58,58 @@ def last(events, kind):
     return next((e for e in reversed(events) if e["kind"] == kind), None)
 
 
-def sidebar():
-    with st.sidebar:
-        running = harness.running()
-        try:
-            ticks = origins()
-        except (Exception, SystemExit) as e:
-            st.error(f"ClickHouse: {str(e)[:200]}")
-            ticks = []
-        start_at = st.selectbox("Replay from (log time)", ticks, format_func=lambda t: f"{t:%Y-%m-%d %H:00}",
-                                index=ticks.index(DEMO_START) if DEMO_START in ticks else 0)
-        c1, c2 = st.columns(2)
-        start = c1.button("Start", type="primary", disabled=running or not ticks, width="stretch")
-        if c2.button("Stop", disabled=not running, width="stretch"):
-            harness.stop()
+def _replay_closed():
+    st.session_state.pop("replay_open", None)
+
+
+@st.dialog("Replay the log", on_dismiss=_replay_closed)
+def replay_dialog():
+    """Where the replay starts and how fast it goes. A modal: too much for the sidebar, and set once per run."""
+    st.html(look.inset("The agents walk through the log hour by hour, from the hour you choose, and queue what needs a "
+                       "human. Nothing is executed."))
+    try:
+        ticks = origins()
+    except (Exception, SystemExit) as e:
+        st.error(f"ClickHouse: {str(e)[:200]}")
+        ticks = []
+    start_at = st.selectbox("Replay from (log time)", ticks, format_func=lambda t: f"{t:%Y-%m-%d %H:00}",
+                            index=ticks.index(DEMO_START) if DEMO_START in ticks else 0)
+    hours = st.slider("Hours of log per pass", 1, 168, 24)
+    pace = st.slider("Pause between hours (s)", 0, 10, 2)
+    backlog = st.slider("Max waiting for a human", 1, 20, 2, help="The replay waits while this many incidents are open")
+    with st.container(key="dialog-actions"):
+        cancel, start = st.columns([1, 2])
+        if cancel.button("Cancel", width="stretch"):
+            _replay_closed()
             st.rerun()
-        with st.expander("Settings"):
-            hours = st.slider("Hours of log per pass", 1, 168, 24)
-            pace = st.slider("Pause between hours (seconds)", 0, 10, 2)
-            backlog = st.slider("Max incidents waiting for a human", 1, 20, 2)
-        if start:
+        if start.button("Start", type="primary", disabled=harness.running() or not ticks, width="stretch"):
+            _replay_closed()
             harness.start(FIXTURE, hours, pace, backlog, f"{start_at:%Y-%m-%d %H:%M}")
             st.rerun()
-        st.caption("Agents: " + ("MOCK, fixed rules" if agent.mocked() else os.getenv("MISTRAL_MODEL", "mistral-large-latest")))
-        st.caption("Nothing is ever executed: a decision is only recorded.")
+
+
+def sidebar():
+    """Two buttons: set up a replay (in a modal), or stop the one that runs."""
+    with st.sidebar:
+        running = harness.running()
+        st.html(look.section("Replay", "history"))
+        with st.container(key="replay-run"):  # one of the two is always off: the other carries the weight
+            c1, c2 = st.columns([3, 2])
+            if c1.button("New replay", type="primary", disabled=running, width="stretch"):
+                st.session_state.pop("demo_open", None)  # one modal at a time
+                st.session_state["replay_open"] = True
+            if c2.button("Stop", disabled=not running, width="stretch"):
+                harness.stop()
+                st.rerun()
+    if st.session_state.get("replay_open"):
+        replay_dialog()
+
+
+def rail_note():
+    """The foot of the sidebar, on every view."""
+    model = "mock, fixed rules" if agent.mocked() else os.getenv("MISTRAL_MODEL", "mistral-large-latest")
+    st.sidebar.html(look.rail_note([("brain", f"Agents: {model}"),
+                                    ("info", "Nothing is ever executed: a decision is only recorded.")]))
 
 
 def header(was_running):
@@ -92,10 +120,12 @@ def header(was_running):
     tick, holds = last(events, "tick"), last(events, "holds")
     spent, budget = queue.spent_today(), int(os.getenv("SOC_TOKEN_BUDGET") or 30000)
     kind = {"Running": "", "Starting": "warn", "Failed": "warn"}.get(state, "quiet")
-    pills = (look.pill(state, kind) + look.pill(f"{len(queue.pending())} waiting")
+    live = " live" if state in ("Running", "Starting") else ""
+    pills = (look.pill(state, kind + live) + look.pill(f"{len(queue.pending())} waiting", flash="replay/waiting")
              + look.pill(f"tokens {spent / 1000:.1f}k / {budget / 1000:.0f}k", "quiet"))
     badge = ("SYNTHETIC DATA (test mode) · " if FIXTURE else "") + f"log {when(tick['t']) if tick else '-'}"
-    st.html(look.top("Agent replay", pills, badge))  # a full line: it must not wrap when the sidebar is open
+    st.html(look.top("Agent replay", pills, badge, ico="history"))  # a full line: it must not wrap when the sidebar is open
+    st.html(look.script(), unsafe_allow_javascript=True)  # washes the values that change between two refreshes
     skipped, watched, _ = st.columns([2, 2, 6])
     for column, title, items, total in (
             (skipped, "Not analysed", holds["items"] if holds else [], holds["total"] if holds else 0),
@@ -184,9 +214,9 @@ def detail(inc):
          "Median forecast of failed attempts (Timestral)"),
         ("vs threshold", f"{median / threshold:,.0f}×" if median is not None and threshold else "-", "",
          f"Alert threshold: {threshold:,.0f} in 6 h" if threshold else None),
-        ("Attacks, last 24 h", f"{facts['attacks']:,}", "",
+        ("Attacks, last 24 h", f"{facts['attacks']:,}", "dim",
          f"{facts['distinct_ips']} IPs, {facts['distinct_users_tried']} users tried"),
-        ("Accepted logins", facts["accepted_logins"])]))
+        ("Accepted logins", facts["accepted_logins"], "hot" if facts["accepted_logins"] else "dim")], flash=inc["id"]))
     st.altair_chart(chart(inc), width="stretch", theme=None)
     st.markdown("\n".join(f"- {r}" for r in inc.get("reasons", [])))
     st.markdown(f"**Risk** ({inc['price']} cost): {inc.get('risk', inc['side_effect'])}")
@@ -228,11 +258,11 @@ def live_strip():
         working = next((a for a in ("orchestrator", "critic", "drafter") if a not in steps), "drafter")
         since = max(e["at"] for e in [started] + [s for a, s in steps.items() if a in ("orchestrator", "critic")])
         pills = " → ".join(
-            look.pill(f"{a}: done") if a in steps else look.pill(f"{a}: working", "warn") if a == working
+            look.pill(f"{a}: done") if a in steps else look.pill(f"{a}: working", "warn live") if a == working
             else look.pill(a, "quiet") for a in AGENTS)
         said = "  ·  ".join(f"{a}: {result_of(steps[a])}" for a in AGENTS if a in steps) or "Calling the model…"
         st.html(look.block(
-            f'<p class="eyebrow">Agents at work</p><p><b>Agents on {escape(started["net"])}</b> · log '
+            f'{look.label("Agents at work", "brain")}<p><b>Agents on {escape(started["net"])}</b> · log '
             f'{escape(when(started["t"]))} · {time.time() - since:.0f} s</p><div class="steps">{pills}</div>'
             f'<p class="muted">{escape(said)}</p>', "panel"))
         return

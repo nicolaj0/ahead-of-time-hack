@@ -1,6 +1,9 @@
 [theme]
 base = "dark"
-backgroundColor = "#0a1424"
-secondaryBackgroundColor = "#14233b"
-textColor = "#f2f5fa"
-primaryColor = "#3b6fd4"
+backgroundColor = "#0a0a0a"
+secondaryBackgroundColor = "#141414"
+textColor = "#ededed"
+primaryColor = "#e8a93a"
+
+[server]
+enableStaticServing = true  # static/fonts: the console typeface (Server Mono, OFL 1.1), served locally

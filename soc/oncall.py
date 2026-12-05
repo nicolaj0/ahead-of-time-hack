@@ -177,7 +177,7 @@ def decision(c, candidate):
 def others_waiting(waiting, focus, fresh, more):
     """The other networks that need a decision, one line each; Review puts one in the panel."""
     for i, c in enumerate(x for x in waiting if x["id"] != focus["id"]):
-        with st.container(key=f"row-{i}"):
+        with st.container(key=f"row-new-{i}" if c["id"] in fresh else f"row-{i}"):  # new: swept once (look.py)
             text, button = st.columns([6, 1], vertical_alignment="center")
             with text:
                 st.html(view.row(c, stored_incident(c["id"]), c["id"] in fresh))

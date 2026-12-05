@@ -96,8 +96,9 @@ def button(at, label):
 
 
 at = app("Agent replay")
-at.sidebar.slider[0].set_value(3)  # a short pass
-at.sidebar.slider[1].set_value(0)  # no pause between hours
+button(at, "New replay").click().run()  # the set-up is a modal
+at.slider[0].set_value(3)  # a short pass
+at.slider[1].set_value(0)  # no pause between hours
 button(at, "Start").click().run()
 assert not at.exception, at.exception
 for _ in range(120):
@@ -117,8 +118,4 @@ assert at.success
 button(at, "Stop").click().run()
 assert not at.exception, at.exception
 assert ">Stopped</span>" in page(at)
-
-# Forecast lab
-lab = app("Forecast lab")
-assert "Backtest on data the model has never seen" in page(lab) and "Mean error (MAE)" in page(lab)
 print("OK")

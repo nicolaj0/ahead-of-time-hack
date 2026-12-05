@@ -1,6 +1,7 @@
 """Live demo: inject a simulated attack from the console and watch the chain react (soc.simulate, then the agents).
 
-One entry point, `render()`, called once per run of app.py: a "Demo: simulated attack" expander in the sidebar and,
+One entry point, `render()`, called once per run of app.py: a "Simulate attack" button in the sidebar that opens the
+"Demo: simulated attack" modal and,
 while simulated lines are loaded, a banner above the tabs. Inject writes to ClickHouse (ssh_raw marked lines, the
 derived tables, a live forecast), exactly like `python -m soc.simulate <scenario>`; Reset is `--reset`. Neither runs
 the backtest nor writes ssh_backtests. Off on synthetic data (SOC_FIXTURE=1): there is nothing to inject into."""
@@ -93,66 +94,103 @@ def render(fixture=False, replay=True):
         return
     if loaded:  # above the tabs, whichever tab is open, until Reset
         st.html(look.block(
-            f"<p><b>SIMULATED ATTACK LOADED</b> · {loaded:,} simulated lines (host SIMLAB, line_no ≥ 100,000,000, "
+            f"<p>{look.icon('flask-conical')}<b>SIMULATED ATTACK LOADED</b> · {loaded:,} simulated lines (host SIMLAB, line_no ≥ 100,000,000, "
             "RFC 5737 addresses) on this ClickHouse service. Everyone using it sees them. Reset before any backtest.</p>",
             "strip"))
-    with st.sidebar, st.expander("Demo: simulated attack", expanded=bool(loaded)):
-        name = st.selectbox("Scenario", list(EXPECTED), key="demo_scenario")
-        st.caption(EXPECTED[name])
-        agents = replay and st.checkbox("Then run the agents on it", value=True, key="demo_agents",
-                                        help="Stops the replay if it runs, then one harness pass on the injected hour")
-        ok = True
-        if _shared():
+    with st.sidebar:
+        st.html(look.section("Simulate", "flask-conical"))
+        with st.container(key="demo-open"):
+            if st.button("Simulate attack", width="stretch"):
+                st.session_state.pop("replay_open", None)  # one modal at a time
+                st.session_state["demo_open"] = True
+        _summary(c, loaded)
+        if st.session_state.get("demo_run"):
+            _follow()
+    if st.session_state.get("demo_open"):
+        _dialog(c, loaded, replay)
+
+
+def _closed():
+    st.session_state.pop("demo_open", None)
+
+
+@st.dialog("Demo: simulated attack", on_dismiss=_closed)
+def _dialog(c, loaded, replay):
+    """The whole form, in a modal: scenario, what follows, the acknowledgement, inject or reset, then the result.
+    It stays open after an inject or a reset, to show what happened."""
+    name = st.selectbox("Scenario", list(EXPECTED), key="demo_scenario")
+    st.html(look.inset(EXPECTED[name]))
+    agents = replay and st.checkbox("Then run the agents on it", value=True, key="demo_agents",
+                                    help="Stops the replay if it runs, then one harness pass on the injected hour")
+    ok = True
+    if _shared():
+        with st.container(key="demo-confirm"):  # it gates both buttons, so it reads as a notice
             ok = st.checkbox(f"Shared service ({_host()[:30]}): everyone sees the simulated data", key="demo_ok")
-        c1, c2 = st.columns(2)
+    with st.container(key="demo-actions"):
+        c1, c2 = st.columns([3, 2])
         inject = c1.button("Inject attack", type="primary", width="stretch", disabled=bool(loaded) or not ok,
                            help="One scenario at a time: Reset first" if loaded else None)
         reset = c2.button("Reset", width="stretch", disabled=not loaded or not ok)
-        if inject:
-            st.session_state.pop("demo_error", None)
-            st.session_state.pop("demo_note", None)
-            _stop_harness()
-            r = _locked(lambda: simulate.run_scenario(name, c=c), f"Injecting {name}, rebuilding, forecasting…")
-            if r:
-                st.session_state["demo_result"] = r
-                st.cache_data.clear()  # the on-call screen reads the new forecast at once
-                if agents and r["risk"] and r["risk"]["level"] != "ok":
-                    _send_to_agents(r["origin"])
-                st.rerun()
-        if reset:
-            st.session_state.pop("demo_error", None)
-            st.session_state.pop("demo_note", None)
-            _stop_harness()
-            st.session_state.pop("demo_run", None)
-            r = _locked(lambda: simulate.reset_scenarios(c=c), "Removing simulated lines, rebuilding…")
-            if r:
-                st.session_state.pop("demo_result", None)
-                st.cache_data.clear()
-                st.session_state["demo_reset"] = r
-                st.rerun()
-        if "demo_error" in st.session_state:
-            st.error(st.session_state["demo_error"])
-        if "demo_note" in st.session_state:
-            st.info(st.session_state["demo_note"])
-        _show(c, loaded)
-        if st.session_state.get("demo_run"):
-            _follow()
+    if inject:
+        st.session_state.pop("demo_error", None)
+        st.session_state.pop("demo_note", None)
+        _stop_harness()
+        r = _locked(lambda: simulate.run_scenario(name, c=c), f"Injecting {name}, rebuilding, forecasting…")
+        if r:
+            st.session_state["demo_result"] = r
+            st.cache_data.clear()  # the on-call screen reads the new forecast at once
+            if agents and r["risk"] and r["risk"]["level"] != "ok":
+                _send_to_agents(r["origin"])
+            st.rerun()
+    if reset:
+        st.session_state.pop("demo_error", None)
+        st.session_state.pop("demo_note", None)
+        _stop_harness()
+        st.session_state.pop("demo_run", None)
+        r = _locked(lambda: simulate.reset_scenarios(c=c), "Removing simulated lines, rebuilding…")
+        if r:
+            st.session_state.pop("demo_result", None)
+            st.cache_data.clear()
+            st.session_state["demo_reset"] = r
+            st.rerun()
+    if "demo_error" in st.session_state:
+        st.error(st.session_state["demo_error"])
+    if "demo_note" in st.session_state:
+        st.info(st.session_state["demo_note"])
+    _show(c, loaded)
 
 
-def _show(c, loaded):
+def _summary(c, loaded):
+    """In the sidebar, under the button: the simulated network and its level, or that the log is clean again."""
     r = st.session_state.get("demo_result")
     if loaded and r:
         row = simulate.risk_row(c, r["network"])  # read again: someone else may have changed it
         level = row["level"] if row else "absent"
         kind = {"act": "act", "watch": "warn"}.get(level, "quiet")
         st.html(look.block(f'<b class="num">{escape(r["network"])}</b>{look.pill(level, kind)}', "line"))
-        st.caption(f"{r['lines']:,} lines, {r['attempts']:,} failed attempts in {r['hours']} h · "
-                   + ", ".join(f"{k} {v:.1f} s" for k, v in r["timings"].items()) + f" · total {r['total']:.1f} s")
+    elif not loaded and "demo_reset" in st.session_state:
+        r = st.session_state["demo_reset"]
+        st.caption(("Back to the real log" if r["ok"] else "Reset done, but the counts do not match the real log")
+                   + f" · {r['total']:.1f} s")
+    if "demo_error" in st.session_state and not st.session_state.get("demo_open"):
+        st.error(st.session_state["demo_error"])
+
+
+def _show(c, loaded):
+    """In the modal: what the inject did, in figures."""
+    r = st.session_state.get("demo_result")
+    if loaded and r:
+        row = simulate.risk_row(c, r["network"])
+        level = row["level"] if row else "absent"
+        kind = {"act": "act", "watch": "warn"}.get(level, "quiet")
+        st.html(look.block(f'<b class="num">{escape(r["network"])}</b>{look.pill(level, kind)}', "line"))
+        st.html(look.kv([("lines", f"{r['lines']:,}"), ("failed attempts", f"{r['attempts']:,} in {r['hours']} h")]
+                        + [(k, f"{v:.1f} s") for k, v in r["timings"].items()] + [("total", f"{r['total']:.1f} s")]))
         if row:
             st.dataframe(pd.DataFrame([{"level": row["level"], "next 6 h median": round(row["next_6h_median"]),
                                         "next 6 h q90": round(row["next_6h_q90"]), "last 6 h": row["last_6h"],
                                         "IPs": row["ips"]}]), hide_index=True)
     elif not loaded and "demo_reset" in st.session_state:
         r = st.session_state["demo_reset"]
-        st.caption(("Back to the real log" if r["ok"] else "Reset done, but the counts do not match the real log")
-                   + f" · {r['total']:.1f} s")
+        st.html(look.inset(("Back to the real log" if r["ok"] else "Reset done, but the counts do not match the real "
+                            "log") + f" · {r['total']:.1f} s"))
