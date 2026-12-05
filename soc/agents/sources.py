@@ -72,23 +72,6 @@ class ClickHouse:
                         "actual_6h": None if actual is None else float(actual)})
         return out
 
-    def candidate(self, t, net):
-        """One network at `t` whatever its level, for a pass that was asked to look at it (the demo panel)."""
-        p = {"runs": self.runs, "t": _stamp(t), "since": _stamp(t - 6 * HOUR), "net": net}
-        points = self.c.query("""SELECT ts, q10, median, q90, actual FROM ssh_forecasts
-            WHERE run_id IN %(runs)s AND origin = %(t)s AND network = %(net)s ORDER BY ts""", parameters=p).result_rows
-        last_6h = self.c.query("""SELECT sum(failed) FROM ssh_hourly
-            WHERE network = %(net)s AND ts > %(since)s AND ts <= %(t)s""", parameters=p).result_rows[0][0]
-        fc, level, actual = None, "ok", None
-        if points:
-            fc = pd.DataFrame([x[1:4] for x in points], columns=["q10", "median", "q90"],
-                              index=pd.DatetimeIndex([x[0] for x in points]))
-            level = level_of(fc["median"].sum(), fc["q90"].sum(), self.threshold)
-            if all(x[4] is not None for x in points):
-                actual = float(sum(x[4] for x in points))
-        return {"net": net, "level": level, "forecast": fc, "last_6h": int(last_6h or 0),
-                "threshold": self.threshold, "actual_6h": actual}
-
     def signals(self, t, min_failed):
         """Possible compromises at `t`: an accepted login in the last 6 h from a /24 with failed attempts in 24 h."""
         p = {"day": _stamp(t - 23 * HOUR), "recent": _stamp(t - 5 * HOUR), "end": _stamp(t + HOUR), "min": min_failed,
@@ -196,15 +179,6 @@ class Fixture:
                         "last_6h": int(last_6h), "threshold": self.threshold,
                         "actual_6h": float(s.loc[t + HOUR: t + 6 * HOUR].sum())})
         return out
-
-    def candidate(self, t, net):
-        s = self._series[net]
-        now = float(s.loc[t])
-        fc = pd.DataFrame({"q10": 0.5 * now, "median": now, "q90": 1.5 * now},
-                          index=pd.date_range(t + HOUR, periods=6, freq="h"))
-        return {"net": net, "level": level_of(6 * now, 9 * now, self.threshold), "forecast": fc,
-                "last_6h": int(s.loc[t - 5 * HOUR: t].sum()), "threshold": self.threshold,
-                "actual_6h": float(s.loc[t + HOUR: t + 6 * HOUR].sum())}
 
     def signals(self, t, min_failed):
         out = {}
