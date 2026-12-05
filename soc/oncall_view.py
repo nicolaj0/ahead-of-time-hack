@@ -1,8 +1,10 @@
 """What only the on-call screen needs on top of the shared look (soc/look.py): the decision panel, its HTML
 blocks and its chart. Values in, markup out. Every value is escaped: network names come from a log, and some
 sentences from a model."""
+import math
 import time
 from html import escape
+from urllib.parse import quote
 
 import altair as alt
 import pandas as pd
@@ -64,43 +66,9 @@ STYLE = """<style>
 .rec.trace li b {flex:0 0 96px; font-family:var(--mono); font-size:11px; font-weight:600; letter-spacing:.07em;
   text-transform:uppercase; color:var(--muted); padding-top:2px}
 .rec.trace li span {min-width:0; overflow-wrap:anywhere}
-.st-key-live-line {padding:0 2px; gap:0}
-.ls-row {display:flex; align-items:center; gap:12px; flex-wrap:wrap; min-width:0}
-.ls-row b {font-family:var(--mono); font-size:13px; letter-spacing:.05em; color:#fff; white-space:nowrap}
-.ls-detail {flex:1 1 180px; min-width:0; font-size:13px; color:var(--muted); white-space:nowrap; overflow:hidden;
-  text-overflow:ellipsis}
-.ls-chain {display:flex; align-items:center; gap:6px; flex-wrap:wrap}
-.link {width:18px; height:1px; background:var(--edge-2); text-decoration:none}
-.link.done {background:var(--dim)}
-@keyframes ls-flow {to {background-position:12px 0}}
-.link.flow {height:2px; background:repeating-linear-gradient(90deg, var(--amber) 0 6px, transparent 6px 12px);
-  animation:ls-flow 1s linear var(--d) infinite}
-@keyframes ls-pop {0% {transform:scale(1)} 40% {transform:scale(2.2); box-shadow:0 0 0 5px rgba(232,169,58,.35)}
-  100% {transform:scale(1)}}
-.node.pop i {animation:ls-pop .9s ease-out var(--in) 1 both}
-@keyframes ls-in {from {opacity:0; transform:translateY(7px)}}
-.ls-detail.fresh {animation:ls-in .45s ease-out var(--in) 1 both}
-.node {display:flex; align-items:center; gap:5px; font-family:var(--mono); font-size:10px; letter-spacing:.07em;
-  text-transform:uppercase; color:var(--faint)}
-.node i {width:6px; height:6px; border-radius:50%; border:1px solid currentColor}
-.node.done {color:var(--dim)}
-.node.done i {background:currentColor}
-.node.run {color:var(--amber)}
-@keyframes ls-pulse {50% {box-shadow:0 0 0 4px rgba(232,169,58,.3); transform:scale(1.25)}}
-.node.run i {background:currentColor; animation:ls-pulse 1s ease-in-out var(--d) infinite}
-.ls-bar {height:1px; margin-top:7px; background:var(--edge); overflow:hidden}
-.live-strip.aot, .st-key-live-line .aot {background:transparent; border:0; box-shadow:none; padding:0}
-.ls-bar i {display:block; height:100%; width:0}
-@keyframes ls-fill {from {width:0} to {width:100%}}
-.idle .ls-bar i {background:rgba(232,169,58,.6); animation:ls-fill var(--len) linear var(--d) forwards}
-@keyframes ls-sweep {from {transform:translateX(-100%)} to {transform:translateX(400%)}}
-.busy .ls-bar i {width:25%; background:linear-gradient(90deg, transparent, var(--amber), transparent);
-  animation:ls-sweep 1.6s linear var(--d) infinite}
-@keyframes ls-back {to {transform:rotate(-1turn)}}
-.ls-back {display:flex; margin-left:4px; font-size:13px; color:var(--faint)}
-.idle .ls-back, .busy .ls-back {color:var(--amber)}
-.idle .ls-back .ico, .busy .ls-back .ico {animation:ls-back 3s linear var(--d) infinite}
-@media (prefers-reduced-motion:reduce) {.live-strip * , .live-strip *::after {animation:none !important}}
+.ring img {display:block; width:100%; height:auto}
+.ring-note {font-family:var(--mono); font-size:11px; line-height:1.5; color:var(--muted); text-align:center;
+  overflow-wrap:anywhere}
 .feed {display:flex; flex-direction:column; gap:6px}
 .feed div {display:flex; gap:8px; font-size:12px; line-height:1.4; color:var(--dim)}
 .feed time {flex:none; font-family:var(--mono); font-size:10px; color:var(--faint); padding-top:2px}
@@ -244,33 +212,86 @@ def live_summary(status, trace, live, interval, now):
     return "idle", "Watching", " · ".join(detail)
 
 
-def live_strip(status, trace, live, interval, now):
-    """The live loop on the screen at all times: a beacon, one line, the chain of agents and a bar under them.
-    It is redrawn every second, so each animation is started at the point of its cycle the clock says (--d):
-    otherwise it would jump back to its beginning at every redraw."""
-    state, head, detail = live_summary(status, trace, live, interval, now)
-    analysing = status.get("analysing") or {}
-    done, running = {s["agent"] for s in analysing.get("steps", [])}, analysing.get("running", {})
-    last = trace[-1] if trace and state == "busy" else {}
-    since = max(0, now - last.get("at", 0))  # how long ago the line last changed: what is new moves in once
-    watching = state == "idle"  # watching is the loop's first station, and where it rests
-    chain = (f'<span class="node {"run" if watching else "done" if state == "busy" else ""}"><i></i>'
-             f'{"watching" if watching else "watch"}</span>')
-    for a in pipeline.AGENTS:
-        kind = "done" if a in done else "run" if a in running else ""
-        chain += f'<u class="link {"flow" if kind == "run" else kind}"></u>'
-        pop = " pop" if last.get("kind") == "step" and last.get("agent") == a else ""
-        chain += f'<span class="node {kind}{pop}" style="--in:-{since:.2f}s"><i></i>{a}</span>'
-    age = max(0, now - status.get("at", now))
-    bar = {"idle": f"--len:{interval:g}s;--d:-{min(age, interval):.2f}s", "busy": f"--d:-{now % 1.6:.2f}s"}.get(state, "")
-    return block(
-        f'<div class="ls-row"><span class="ls-chain" style="--d:-{now % 1:.2f}s">{chain}'
-        f'<span class="ls-back" style="--d:-{now % 3:.2f}s">{icon("rotate-ccw")}</span></span>'
-        f'{"" if watching else f"<b>{escape(head)}</b>"}'
-        f'<span class="ls-detail{" fresh" if last else ""}" style="--in:-{since:.2f}s" title="{escape(detail)}">'
-        f'{escape(detail)}</span>'
-        '</div>'
-        f'<div class="ls-bar"><i style="{bar}"></i></div>', f"live-strip {state}")
+STATIONS = ("watch", *pipeline.AGENTS)
+AMBER, DIM, FAINT, EDGE = "#e8a93a", "#cfcfcf", "#6c6c6c", "#333333"
+
+
+def _point(turn, radius):
+    """A point of the ring: `turn` goes from 0 (top) to 1, clockwise."""
+    a = 2 * math.pi * turn - math.pi / 2
+    return 150 + radius * math.cos(a), 112 + radius * math.sin(a)
+
+
+def _jagged(first, last):
+    """The ragged edge between two stations: the same teeth every time, so the ring does not move when redrawn."""
+    teeth = (0, 5, -3, 2, -6, 4, -2, 0)
+    return " ".join("{:.1f},{:.1f}".format(*_point(first + (last - first) * i / (len(teeth) - 1), 72 + t))
+                    for i, t in enumerate(teeth))
+
+
+def ring_svg(state, done, running):
+    """The loop as a ring: watching and the five agents as stations, ragged lines between them. It depends only on
+    who is done and who is at work, never on the clock: the picture is replaced at a change only, so its animations
+    run on smoothly."""
+    n, current = len(STATIONS), (list(running)[-1] if running else "watch" if state == "idle" else None)
+    kinds = {s: "run" if s in running or s == current else "done" if s in done or (s == "watch" and state == "busy")
+             else "wait" for s in STATIONS}
+    colour = {"run": AMBER, "done": DIM, "wait": FAINT}
+    parts = []
+    for i, name in enumerate(STATIONS):
+        turn, after = i / n, STATIONS[(i + 1) % n]
+        x, y = _point(turn, 72)
+        into = kinds[after]  # the edge leading to the next station
+        edge = AMBER if into == "run" and state == "busy" else DIM if into == "done" else EDGE
+        flow = ' class="flow"' if into == "run" and state == "busy" else ""
+        parts.append(f'<polyline{flow} points="{_jagged(turn, turn + 1 / n)}" fill="none" stroke="{edge}" '
+                     'stroke-width="1.2"/>')
+        parts.append(f'<line x1="150" y1="112" x2="{x:.1f}" y2="{y:.1f}" stroke="{EDGE}" stroke-width=".6" '
+                     'stroke-dasharray="1 4"/>')
+        kind = kinds[name]
+        if kind == "run":
+            parts.append(f'<circle class="halo" cx="{x:.1f}" cy="{y:.1f}" r="11" fill="{AMBER}"/>')
+        if name == current:
+            parts.append(f'<circle class="spin" cx="{x:.1f}" cy="{y:.1f}" r="9" fill="none" stroke="{AMBER}" '
+                         f'stroke-dasharray="5 4" style="transform-origin:{x:.1f}px {y:.1f}px"/>')
+        fill = colour[kind] if kind != "wait" else "#121212"
+        parts.append(f'<path d="M{x:.1f} {y - 5:.1f}l5 5-5 5-5-5z" fill="{fill}" stroke="{colour[kind]}"/>')
+        lx, ly = _point(turn, 93)
+        anchor = "middle" if abs(lx - 150) < 10 else "start" if lx > 150 else "end"
+        label_text = {"orchestrator": "ORCH", "watch": "WATCH"}.get(name, name.upper())
+        parts.append(f'<text x="{lx:.1f}" y="{ly + 3:.1f}" text-anchor="{anchor}" fill="{colour[kind]}">'
+                     f"{label_text}</text>")
+    ring = " ".join(_jagged(i / n, (i + 1) / n) for i in range(n))
+    if state in ("idle", "busy"):  # a soft light that travels round the whole ring
+        for width, alpha in ((6, .10), (3, .22), (1.4, .75)):
+            parts.append(f'<polygon class="shim" points="{ring}" pathLength="100" fill="none" stroke="#ffe2a6" '
+                         f'stroke-width="{width}" stroke-opacity="{alpha}" stroke-dasharray="9 91"/>')
+    middle = {"off": "PAUSED", "error": "NO DATA", "idle": "WATCHING"}.get(state, (current or "").upper())
+    hot = AMBER if state in ("idle", "busy") else "#ff6b63" if state == "error" else FAINT
+    parts.append(f'<circle class="core" cx="150" cy="112" r="40" fill="#0f0f0f" stroke="{EDGE}"/>')
+    parts.append(f'<text x="150" y="115" text-anchor="middle" fill="{hot}" class="mid">{escape(middle)}</text>')
+    style = ("text{font:600 9px ui-monospace,Menlo,monospace;letter-spacing:.08em}.mid{font-size:9px}"
+             "@keyframes shim{to{stroke-dashoffset:-100}}.shim{animation:shim 5s linear infinite}"
+             "@keyframes flow{to{stroke-dashoffset:-14}}.flow{stroke-dasharray:4 3;animation:flow .9s linear infinite}"
+             "@keyframes halo{0%,100%{opacity:.08}50%{opacity:.32}}.halo{animation:halo 2.2s ease-in-out infinite}"
+             "@keyframes spin{to{transform:rotate(360deg)}}.spin{animation:spin 6s linear infinite}"
+             "@keyframes core{50%{stroke:#6a5224}}.core{animation:core 3.6s ease-in-out infinite}"
+             "@media (prefers-reduced-motion:reduce){*{animation:none!important}}")
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 224"><style>{style}</style>'
+            f'{"".join(parts)}</svg>')
+
+
+def loop_ring(status, live, state):
+    """The ring as an image: its own document, so its styles and animations stay inside it."""
+    analysing = (status.get("analysing") or {}) if live else {}
+    svg = ring_svg(state, {s["agent"] for s in analysing.get("steps", [])}, list(analysing.get("running", {})))
+    return block(f'<img alt="The live loop" src="data:image/svg+xml,{quote(svg)}">', "ring")
+
+
+def ring_note(head, detail, state):
+    """The line under the ring: what changes every second is kept out of the picture."""
+    text = detail if state == "idle" else f"{head} · {detail.split(' · ')[0]}" if detail else head
+    return block(escape(text), "ring-note")
 
 
 def agent_trace(analysing, now):
