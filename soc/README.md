@@ -241,3 +241,48 @@ agents on it as the harness triages it and checks the outcome in the table above
   the analyst backlog is full.
 - While a scenario is loaded, the live forecast starts from the last simulated hour, so real networks are forecast
   after a few extra quiet hours and their levels can move slightly; `--reset` restores the original live forecast.
+
+## Live honeypot (`soc.cowrie`)
+
+A real SSH honeypot ([Cowrie](https://github.com/cowrie/cowrie)) runs on the demo machine, closed to the network;
+we attack it by hand and the same pipeline as the simulator picks the attack up. **What it shows: detection and
+triage** on live data (an accepted login after failed attempts is a P1 possible compromise, the agents propose,
+the guardrail refuses `block`, a human decides). **Not prediction**: a few minutes from one source make one hourly
+point, nothing for the forecast to extrapolate; prediction is shown by the backtest and the `escalation` scenario.
+
+```bash
+docker run -d --name cowrie -p 127.0.0.1:2222:2222 cowrie/cowrie:latest   # loopback only
+python -m soc.cowrie --follow     # polls Cowrie every 2 s; feeds each new login attempt, rebuilds, live forecast
+# other terminal: 3 x password 123456 (refused), again, then any other password (accepted, prompt root@svr04)
+ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1
+# On call: "Possible compromise: a login from 192.0.2.0/24 got through" within ~20 s (15 s page refresh)
+python -m soc.cowrie --reset      # Ctrl+C the follower first; removes the Cowrie lines, checks the clean counts
+docker rm -f -v cowrie            # the honeypot's own log holds the typed passwords: remove it after the demo
+```
+
+`python -m soc.cowrie` without `--follow` takes the events of the last 15 minutes in one shot (`--since N`).
+
+How each Cowrie event becomes an OpenSSH line in `ssh_raw` (no SQL change, same path as the simulator):
+
+- `cowrie.login.failed` -> `Failed password for [invalid user ]X from 192.0.2.250 port P ssh2` (only `root` is a
+  valid account), `cowrie.login.success` -> `Accepted password for X ...`, `cowrie.session.closed` -> `Connection
+  closed by ...`. The JSON log is read with `docker cp` (distroless image, the JSON is not on `docker logs`).
+- **No password is read**: only `eventid`, `timestamp`, `session`, `src_port`, `username`. Cowrie writes the typed
+  password in `password` and again in `message`; neither field is read, so none reaches ClickHouse.
+- The source becomes `192.0.2.250` (RFC 5737, one of the simulated networks), the time is replayed on the demo hour
+  (2018-01-07 18:00 + time since the first event: the syslog stamp has no year), hostname `COWRIE`, and
+  `line_no >= 150000000` (inside the simulator's range, so `soc.simulate --reset` removes them too).
+- It refuses to run while simulator lines are loaded or while 192.0.2.0/24 has other events (never together with
+  `compromise`, same /24). `--reset` deletes only its own range, rebuilds and checks the clean counts. Like the
+  simulator it writes a live forecast only: never the full backtest, never `ssh_backtests`.
+- Do not type real credentials into the honeypot. Cowrie's default user base accepts almost anything: `root` with
+  `123456` or `root` is refused, anything else is accepted.
+
+**On ClickHouse Cloud** (the pitch machine): same env as the simulator (`.env` on the demo machine, read by
+`hack.data`). The collector prints `writing to <host> (cloud|local)` and refuses any host but localhost without
+`--yes`: `python -m soc.cowrie --follow --yes`, then `python -m soc.cowrie --reset --yes` right after the demo. It
+rebuilds the shared `ssh_events` / `ssh_networks` / `ssh_hourly`: one person at a time, nobody else injecting.
+
+`checks/test_cowrie.py` converts a fixture of Cowrie events (no real password, a sentinel checked absent from every
+line), then on a LOCAL ClickHouse checks the parsed kinds, the refusal while simulated lines are loaded, the P1 for
+192.0.2.0/24 with the mock agents (no block), and the reset (`--offline`: conversion only).
