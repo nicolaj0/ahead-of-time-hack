@@ -57,6 +57,7 @@ STYLE = """<style>
   padding:10px 14px; font-size:15px; font-weight:500}
 .rec .small {font-size:13px; color:var(--muted)}
 .rec.none h2 {font-size:24px}
+.st-key-rec:has(.rec.trace) > :last-child {margin-top:0}
 .rec.trace ol {list-style:none; margin:12px 0; padding:0}
 .rec.trace li {display:flex; gap:12px; margin:0; padding:7px 0; border-top:1px solid var(--edge); font-size:14px;
   color:var(--dim)}
