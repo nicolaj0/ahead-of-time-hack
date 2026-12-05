@@ -21,7 +21,7 @@ import pandas as pd  # noqa: E402
 from mistralai.client.models import AssistantMessage  # noqa: E402
 
 import mistralai.client as mistral_sdk  # noqa: E402
-from soc import observability  # noqa: E402
+from soc import observability, risk  # noqa: E402
 from soc.agents import context, pipeline, queue, sources  # noqa: E402
 
 
@@ -125,6 +125,34 @@ assert held and other.returncode != 0 and "Another harness" in other.stderr, oth
 held.close()
 queue.DIR = pathlib.Path(tempfile.mkdtemp())
 print("one harness at a time: ok")
+
+# The on-call board: figures per card, quiet networks counted, pace only when it rises, the agents with no fallback
+assert risk.pace(pd.Series([1, 1, 3, 3])) == 3 and risk.pace(pd.Series([3, 3, 3, 3])) is None
+assert risk.pace(pd.Series([0, 0, 3, 3])) is None
+src = sources.Fixture()
+board = risk.board(src)
+assert [c["net"] for c in board["cards"]][:2] == [src.WITH_LOGINS, src.LOW_AND_SLOW] and board["quiet"] == 1, board
+card = next(c for c in board["cards"] if c["net"] == src.ESCALATING)
+assert card["median"] > card["threshold"] and not card["no_block"] and card["known_logins"] == 0
+low = next(c for c in board["cards"] if c["net"] == src.LOW_AND_SLOW)
+assert low["median"] is None and low["last_6h"] > 0 and low["no_block"] and low["checks"]
+found = risk.analyse(src, board["candidates"][low["id"]], pd.Timestamp(low["t"]))
+assert found["action"] == "rate_limit" and found["priority"] == "P1" and found["seconds"] >= 0
+row = risk.ticket(low, risk.ESCALATE, found)
+assert (row["action"], row["proposed"], row["priority"]) == ("escalate", "rate_limit", "P1")
+assert risk.ticket(card, "monitor")["proposed"] == ""  # decided without the agents
+parse, pipeline._parse = pipeline._parse, lambda message: {"action": "reboot"}
+try:
+    risk.analyse(src, board["candidates"][card["id"]], pd.Timestamp(card["t"]))
+    raise AssertionError("an answer outside the closed list was recommended")
+except RuntimeError:
+    pass
+pipeline._parse = parse
+queue.oncall_put("a", since=1.0)
+queue.oncall_put("a", incident=found)
+assert queue.oncall("a")["since"] == 1.0 and queue.oncall("a")["incident"]["net"] == src.LOW_AND_SLOW
+queue.DIR = pathlib.Path(tempfile.mkdtemp())
+print("on-call board: ok")
 
 # Alert levels are B's rule; guardrails hold whatever the models say
 assert [sources.level_of(m, q, 100) for m, q in ((100, 300), (99, 100), (10, 99))] == ["act", "watch", "ok"]

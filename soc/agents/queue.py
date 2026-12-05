@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import threading
 import time
 
 import pandas as pd
@@ -113,6 +114,21 @@ def store_decision(incident, approved, comment=""):
                            "approved", "comment", "trace_id", "tokens"])
 
 
+def stored_decisions(run_id):
+    """Decisions already in soc_decisions for this run: {incident_id: {approved, action, comment}}. No table: none."""
+    from hack import data
+
+    try:
+        rows = data.client().query("""SELECT incident_id, argMax(approved, decided), argMax(action, decided),
+            argMax(comment, decided) FROM soc_decisions WHERE run_id = %(run)s GROUP BY incident_id""",
+                                   parameters={"run": run_id}).result_rows
+    except Exception as e:
+        if "UNKNOWN_TABLE" in str(e) or "does not exist" in str(e):  # the table is created by the first decision
+            return {}
+        raise
+    return {i: {"approved": bool(a), "action": action, "comment": comment} for i, a, action, comment in rows}
+
+
 def case_file(net, before, last=3):
     """What happened before on this network, one line per incident, with the analyst's decision. Bounded."""
     done, lines = decisions(), []
@@ -137,10 +153,30 @@ def add_spend(tokens):
     _write("spend.json", {**s, "tokens": s["tokens"] + tokens})
 
 
+_oncall_lock = threading.Lock()  # every open console session writes here
+
+
+def oncall(card_id):
+    """What the on-call screen keeps per card: `since` (when it was first shown) and the agents' `incident`."""
+    return _read("oncall.json", {}).get(card_id, {})
+
+
+def oncall_put(card_id, keep=200, **fields):
+    """Merge `fields` into the card's record and return it. The oldest records are dropped past `keep`."""
+    with _oncall_lock:
+        records = _read("oncall.json", {})
+        record = records.pop(card_id, {})
+        record.update(fields)
+        records[card_id] = record
+        _write("oncall.json", dict(list(records.items())[-keep:]))
+    return record
+
+
 def decisions():
     return _read("decisions.json", {})
 
 
-def decide(incident_id, approved, logged, comment="", store_error=None):
+def decide(incident_id, approved, logged, comment="", store_error=None, action=None):
+    """`action` is set when the analyst chose it (on-call screen); the agents' incidents carry their own."""
     _write("decisions.json", {**decisions(), incident_id: {"approved": approved, "logged": logged, "comment": comment,
-                                                           "store_error": store_error}})
+                                                           "store_error": store_error, "action": action}})
