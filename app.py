@@ -85,6 +85,8 @@ def forecast_lab():
 
 
 console.sidebar()
+from soc import demo_panel  # noqa: E402  live demo: inject / reset a simulated attack (soc/demo_panel.py)
+demo_panel.render(console.FIXTURE)  # sidebar expander + banner while simulated data is loaded; off on fixture
 was_running = harness.running()
 every = 1 if was_running else None
 st.fragment(console.header, run_every=every or 3)(was_running)  # also notices a restart by soc.serve

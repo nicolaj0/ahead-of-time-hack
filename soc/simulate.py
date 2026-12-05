@@ -30,6 +30,7 @@ from soc import backtest, ingest
 SIM_LINE_NO = 100_000_000
 HOST = "SIMLAB"
 TOP = 150  # same as soc.ingest's default
+START = dt.datetime(2018, 1, 7, 18)  # first hour after the real log
 CLEAN = {"ssh_events": 542860, "hourly_networks": 147, "hourly_hours": 684}
 
 
@@ -118,17 +119,17 @@ def rebuild_and_forecast(c, timings):
     return r
 
 
-def show(c, network=None):
+def show(c, network=None, out=print):
     cols = "network, level, round(next_6h_median, 1), round(next_6h_q90, 1), last_6h, ips, invalid_users"
     head = "network | level | next_6h_median | next_6h_q90 | last_6h | ips | invalid_users"
     if network:
-        print(f"\nssh_risk for the injected network ({head}):")
+        out(f"\nssh_risk for the injected network ({head}):")
         for r in c.query(f"SELECT {cols} FROM ssh_risk WHERE network = %(n)s", parameters={"n": network}).result_rows:
-            print("  ", r)
-    print(f"\nssh_risk top 5 ({head}):")
+            out("  ", r)
+    out(f"\nssh_risk top 5 ({head}):")
     for r in c.query(f"SELECT {cols} FROM ssh_risk ORDER BY next_6h_median DESC LIMIT 5").result_rows:
-        print("  ", r)
-    print("levels:", c.query("SELECT level, count() FROM ssh_risk GROUP BY level ORDER BY level").result_rows)
+        out("  ", r)
+    out("levels:", c.query("SELECT level, count() FROM ssh_risk GROUP BY level ORDER BY level").result_rows)
 
 
 def state(c):
@@ -139,10 +140,11 @@ def state(c):
                 backtests=q("SELECT count(), argMax(run_id, created) FROM ssh_backtests"))
 
 
-def inject(c, name, start, hours, seed):
+def inject(c, name, start, hours, seed, out=print):
+    """Inject one scenario, rebuild, live forecast; prints with `out`. Returns a result dict (see run_scenario)."""
     fn, default_hours = SCENARIOS[name]
     hours = hours or default_hours
-    if start < dt.datetime(2018, 1, 7, 18):
+    if start < START:
         raise SystemExit("--start must be after the end of the real log (2018-01-07 18:00 or later)")
     timings, t = {}, time.perf_counter()
     rng = random.Random(seed)
@@ -152,19 +154,22 @@ def inject(c, name, start, hours, seed):
     first = max(SIM_LINE_NO, c.query("SELECT max(line_no) + 1 FROM ssh_raw").result_rows[0][0])
     c.insert("ssh_raw", [[first + i, s] for i, (_, s) in enumerate(log.lines)], column_names=["line_no", "line"])
     timings["inject"] = time.perf_counter() - t
-    print(f"{name}: {network}, {hours} h from {start:%Y-%m-%d %H:%M}, {len(log.lines)} lines, "
-          f"{log.attempts} failed attempts")
-    print("  e.g.", log.lines[len(log.lines) // 2][1])
+    out(f"{name}: {network}, {hours} h from {start:%Y-%m-%d %H:%M}, {len(log.lines)} lines, "
+        f"{log.attempts} failed attempts")
+    out("  e.g.", log.lines[len(log.lines) // 2][1])
     r = rebuild_and_forecast(c, timings)
     per_hour = c.query("SELECT ts, failed FROM ssh_hourly WHERE network = %(n)s AND ts >= toDateTime(%(s)s) ORDER BY ts",
                        parameters={"n": network, "s": f"{start:%Y-%m-%d %H:%M:%S}"}).result_rows
-    print("hourly failed attempts:", [f for _, f in per_hour])
-    print(f"live run {r['run_id']} from {r['origin']}, {r['networks']} networks")
-    show(c, network)
-    return timings
+    out("hourly failed attempts:", [f for _, f in per_hour])
+    out(f"live run {r['run_id']} from {r['origin']}, {r['networks']} networks")
+    show(c, network, out)
+    return dict(scenario=name, network=network, start=start, hours=hours, lines=len(log.lines),
+                attempts=log.attempts, hourly=[f for _, f in per_hour], run_id=r["run_id"], origin=r["origin"],
+                risk=risk_row(c, network), timings=timings)
 
 
-def reset(c):
+def reset(c, out=print):
+    """Remove every simulated line, rebuild, live forecast; prints with `out`. Returns ok, state and timings."""
     timings, t = {}, time.perf_counter()
     c.command(f"ALTER TABLE ssh_raw DELETE WHERE line_no >= {SIM_LINE_NO} SETTINGS mutations_sync = 2")
     timings["delete"] = time.perf_counter() - t
@@ -172,10 +177,38 @@ def reset(c):
     s = state(c)
     ok = (s["sim_lines"] == 0 and s["ssh_events"] == CLEAN["ssh_events"]
           and s["hourly"][:2] == (CLEAN["hourly_networks"], CLEAN["hourly_hours"]))
-    print("state:", s)
-    print("clean state (ssh_events 542860, ssh_hourly 147 networks x 684 hours):", "OK" if ok else "MISMATCH")
-    show(c)
-    return timings
+    out("state:", s)
+    out("clean state (ssh_events 542860, ssh_hourly 147 networks x 684 hours):", "OK" if ok else "MISMATCH")
+    show(c, out=out)
+    return dict(ok=ok, state=s, timings=timings)
+
+
+# Called from Python (the console's demo panel): same work as the CLI, nothing printed, a result dict returned.
+def loaded(c):
+    """Number of simulated lines in ssh_raw (0 = the real log only)."""
+    return c.query(f"SELECT count() FROM ssh_raw WHERE line_no >= {SIM_LINE_NO}").result_rows[0][0]
+
+
+def risk_row(c, network):
+    """The network's row of ssh_risk (what the agents read) as a dict, or None."""
+    r = c.query("SELECT network, level, next_6h_median, next_6h_q90, last_6h, ips, invalid_users, origin, run_id "
+                "FROM ssh_risk WHERE network = %(n)s", parameters={"n": network})
+    return dict(zip(r.column_names, r.result_rows[0])) if r.result_rows else None
+
+
+def run_scenario(name, start=START, hours=None, seed=1, c=None):
+    """Inject scenario `name` after the end of the real log. Returns network, lines, attempts, hourly, run_id,
+    origin (of the new live forecast), risk (the network's ssh_risk row), timings and total (seconds)."""
+    c = c or data.client()
+    t = time.perf_counter()
+    return {**inject(c, name, start, hours, seed, out=lambda *_: None), "total": time.perf_counter() - t}
+
+
+def reset_scenarios(c=None):
+    """Back to the real log. Returns ok (clean counts), state, timings and total (seconds)."""
+    c = c or data.client()
+    t = time.perf_counter()
+    return {**reset(c, out=lambda *_: None), "total": time.perf_counter() - t}
 
 
 def main():
@@ -190,7 +223,8 @@ def main():
         ap.error("give a scenario or --reset")
     c = data.client()
     t = time.perf_counter()
-    timings = reset(c) if a.reset else inject(c, a.scenario, dt.datetime.fromisoformat(a.start), a.hours, a.seed)
+    r = reset(c) if a.reset else inject(c, a.scenario, dt.datetime.fromisoformat(a.start), a.hours, a.seed)
+    timings = r["timings"]
     print("\ntimings:", ", ".join(f"{k} {v:.1f} s" for k, v in timings.items()),
           f"| total {time.perf_counter() - t:.1f} s")
 

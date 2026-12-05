@@ -141,6 +141,22 @@ Each run (~5 s on CPU) appends real-format OpenSSH lines to `ssh_raw`, rebuilds 
 (`python -m soc.backtest --live-only`), and prints the injected network's row and the top 5 of `ssh_risk`.
 Options: `--start "2018-01-07 18:00" --hours N --seed 1`.
 
+**From the console** (`soc/demo_panel.py`, off on synthetic data), sidebar expander **Demo: simulated attack**:
+
+1. Pick a scenario (escalation for an `act` row), keep **Then run the agents on it** ticked, click **Inject attack**.
+   It stops the replay if this console started one, injects (same work as the CLI, ~5 s), shows the network's
+   level, then runs one harness pass on the injected hour and stops: the incident appears in Triage. If a harness
+   this console did not start (`soc.serve`) holds the queue, the panel says so and that harness picks the hour up
+   at the end of its current pass. Press **Start** afterwards to resume the replay.
+2. While simulated lines are loaded, a **SIMULATED ATTACK LOADED** banner stays above the tabs, for every user of
+   this ClickHouse service. One scenario at a time: Inject is disabled until Reset.
+3. On any host other than `localhost`, both buttons stay disabled until you tick the shared-service checkbox
+   (everyone using that service sees the simulated data).
+4. **Click Reset after the demo** (or `python -m soc.simulate --reset`): the simulated lines stay until then, and
+   the full backtest refuses to run while they are loaded.
+
+`checks/test_demo_panel.py` runs these clicks headless on a local ClickHouse only, and always resets.
+
 - Simulated lines are always identifiable: `line_no >= 100000000`, hostname `SIMLAB` instead of `LabSZ`, and
   attackers only in the RFC 5737 documentation ranges (203.0.113.0/24, 198.51.100.0/24, 192.0.2.0/24). These
   networks are always selected and never take the place of a real one.
