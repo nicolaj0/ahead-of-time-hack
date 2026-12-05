@@ -12,7 +12,7 @@ def client():
     import clickhouse_connect
 
     return clickhouse_connect.get_client(
-        host=os.environ["CLICKHOUSE_HOST"], port=8443, secure=True,
+        host=os.environ["CLICKHOUSE_HOST"], port=int(os.getenv("CLICKHOUSE_PORT") or 8443), secure=True,
         username=os.getenv("CLICKHOUSE_USER", "default"),
         password=os.environ["CLICKHOUSE_PASSWORD"],
     )
