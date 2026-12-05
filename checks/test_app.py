@@ -1,7 +1,9 @@
 """Headless UI test: python checks/test_app.py"""
+import atexit
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import time
 
@@ -13,6 +15,10 @@ os.environ.pop("SOC_FIXTURE_LIVE", None)
 import streamlit as st  # noqa: E402
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from soc.agents import harness, queue  # noqa: E402
+
+atexit.register(harness.loop_stop)  # a failed check must not leave the loop running
 APP = str(pathlib.Path(__file__).resolve().parents[1] / "app.py")
 
 
@@ -43,8 +49,42 @@ def fresh():
     st.cache_resource.clear()
 
 
-# On call: one network in the panel with the agents' recommendation, the others listed
+def loop(at, which):
+    next(b for b in at.button if b.key == f"loop-{which}").click().run()
+    assert not at.exception, at.exception
+    return at
+
+
+def until(at, ok):
+    """Run the page again until the live loop has done its part."""
+    for _ in range(90):
+        if ok(at):
+            return at
+        time.sleep(1)
+        at.run()
+        assert not at.exception, at.exception
+    raise AssertionError(page(at)[-2000:] + harness.log_tail(20, "oncall.log"))
+
+
+def analysed(n):
+    path = pathlib.Path(os.environ["SOC_QUEUE_DIR"]) / "oncall.json"
+    return lambda at: path.exists() and sum(bool(r.get("incident")) for r in json.loads(path.read_text()).values()) >= n
+
+
+# On call, live loop stopped: nothing is read and nothing is analysed
 at = app()
+assert "The live loop is paused" in page(at) and "not an all-clear" in page(at) and not keyed(at, "approve-")
+assert not (pathlib.Path(os.environ["SOC_QUEUE_DIR"]) / "oncall.json").exists()
+print("paused, nothing read: ok")
+
+# Started: the loop analyses every network at risk, not only the one on screen
+loop(at, "start")
+assert harness.loop_running()
+until(at, analysed(3))
+until(at, lambda at: keyed(at, "approve-"))
+print("live loop analyses every card: ok")
+
+# On call: one network in the panel with the agents' recommendation, the others listed
 assert "waiting for a human decision" in page(at) and "Recommended by the agent" in page(at)
 assert "3 high, act now" in page(at) and "SYNTHETIC DATA" in page(at) and "mock agents" in page(at)
 assert len(keyed(at, "focus-")) == 2 and len(keyed(at, "approve-")) == 1 and len(keyed(at, "pick-")) == 2
@@ -65,22 +105,40 @@ assert recorded()[wanted]["action"] == "escalate" and not recorded()[wanted]["ap
 assert "escalated to the SOC lead" in page(at)
 print("review and escalate: ok")
 
+# Stopped: the last board stays, marked as paused
+loop(at, "stop")
+assert not harness.loop_running() and "LIVE LOOP PAUSED" in page(at) and keyed(at, "approve-"), page(at)[-2000:]
+print("stopped, board frozen: ok")
+
+
+def restart():
+    """A new queue and a new loop, which takes its environment from this process."""
+    harness.loop_stop()
+    queue.DIR = pathlib.Path(tempfile.mkdtemp())
+    os.environ["SOC_QUEUE_DIR"] = str(queue.DIR)
+    fresh()
+    return loop(app(), "start")
+
+
 # Without agents nothing is recommended, and the analyst can still decide
 os.environ.update(MISTRAL_MOCK="", MISTRAL_API_KEY="")
-fresh()
-at = app()
+at = until(restart(), lambda at: "MISTRAL_API_KEY is not set" in page(at))
 assert "Nothing is recommended" in page(at) and "MISTRAL_API_KEY is not set" in page(at), page(at)[-2000:]
 assert not keyed(at, "approve-") and keyed(at, "retry-") and len(keyed(at, "pick-")) == 3 and keyed(at, "escalate-")
+loop(at, "stop")
+assert keyed(at, "retry-")[0].disabled  # nobody to ask while the loop is stopped
 os.environ["MISTRAL_MOCK"] = "1"
+loop(at, "start")
+until(at, lambda at: keyed(at, "retry-") and not keyed(at, "retry-")[0].disabled)
 keyed(at, "retry-")[0].click().run()
-assert not at.exception and keyed(at, "approve-"), at.exception
+until(at, lambda at: keyed(at, "approve-"))
 print("agents unavailable, then retried: ok")
 
 # Calm: nothing at risk
 os.environ["SOC_FIXTURE_LIVE"] = "-1"
-fresh()
-at = app()
+at = restart()
 assert "No network at risk in the next 6 hours" in page(at) and not keyed(at, "approve-"), page(at)[-2000:]
+harness.loop_stop()
 os.environ.pop("SOC_FIXTURE_LIVE")
 fresh()
 print("calm screen: ok")

@@ -18,8 +18,9 @@ st.sidebar.html(look.brand(oncall.TITLE, "SOC on-call console"))
 view = st.sidebar.radio("View", VIEWS, key="view", label_visibility="collapsed")
 rail.render()  # what is going on, whichever view is open
 if view == "On call":
+    oncall.sidebar()
     demo_panel.render(console.FIXTURE)
-    st.fragment(oncall.screen, run_every=oncall.REFRESH)()
+    st.fragment(oncall.screen, run_every=oncall.TICK)(harness.loop_running())
 else:
     console.sidebar()
     demo_panel.render(console.FIXTURE)  # sidebar expander + banner while simulated data is loaded; off on fixture

@@ -1,4 +1,6 @@
-"""Incident queue on disk. The replay writes the queue, the UI writes the decisions: one writer per file."""
+"""Incident queue on disk. The replay writes the queue, the UI writes the decisions: one writer per file.
+The files two processes write (the on-call records, today's spend) are changed under a file lock."""
+import contextlib
 import json
 import os
 import pathlib
@@ -30,23 +32,33 @@ def incidents():
     return _read("queue.json", [])
 
 
-def lock():
-    """Exclusive lock on this queue directory for a harness: the open file, or None if another one holds it."""
+def lock(name="harness.lock", wait=False):
+    """Exclusive lock `name` in the queue directory: the open file, or None if another process holds it."""
     DIR.mkdir(parents=True, exist_ok=True)
-    f = open(DIR / "harness.lock", "a")
+    f = open(DIR / name, "a")
     try:
         if os.name == "nt":
             import msvcrt
 
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
 
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
     except OSError:
         f.close()
         return None
     return f
+
+
+@contextlib.contextmanager
+def _shared(name):
+    """Around a read-merge-write of a file that two processes write. Released when the file is closed."""
+    f = lock(f"{name}.lock", wait=True)
+    if f is None:
+        raise OSError(f"{name} stays locked by another process")
+    with f:
+        yield
 
 
 def emit(kind, **fields):
@@ -147,23 +159,24 @@ def spent_today():
 
 
 def add_spend(tokens):
-    s = _read("spend.json", None)
-    if not s or time.time() - s["since"] >= 86400:
-        s = {"since": time.time(), "tokens": 0}
-    _write("spend.json", {**s, "tokens": s["tokens"] + tokens})
+    with _shared("spend.json"):
+        s = _read("spend.json", None)
+        if not s or time.time() - s["since"] >= 86400:
+            s = {"since": time.time(), "tokens": 0}
+        _write("spend.json", {**s, "tokens": s["tokens"] + tokens})
 
 
-_oncall_lock = threading.Lock()  # every open console session writes here
+_oncall_lock = threading.Lock()  # every open console session writes here, and the live loop
 
 
 def oncall(card_id):
-    """What the on-call screen keeps per card: `since` (when it was first shown) and the agents' `incident`."""
+    """What is kept per on-call card: `since` (when it was first shown), the agents' `incident` or why they `failed`."""
     return _read("oncall.json", {}).get(card_id, {})
 
 
 def oncall_put(card_id, keep=200, **fields):
     """Merge `fields` into the card's record and return it. The oldest records are dropped past `keep`."""
-    with _oncall_lock:
+    with _oncall_lock, _shared("oncall.json"):
         records = _read("oncall.json", {})
         record = records.pop(card_id, {})
         record.update(fields)

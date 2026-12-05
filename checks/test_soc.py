@@ -151,6 +151,15 @@ pipeline._parse = parse
 queue.oncall_put("a", since=1.0)
 queue.oncall_put("a", incident=found)
 assert queue.oncall("a")["since"] == 1.0 and queue.oncall("a")["incident"]["net"] == src.LOW_AND_SLOW
+mock, os.environ["MISTRAL_MOCK"] = os.environ.get("MISTRAL_MOCK", ""), "1" if found["mocked"] else ""
+assert risk.stored_incident("a")["net"] == src.LOW_AND_SLOW and risk.failure("a") is None
+os.environ["MISTRAL_MOCK"] = "" if found["mocked"] else "1"
+assert risk.stored_incident("a") is None  # made in the other mode
+os.environ["MISTRAL_MOCK"] = mock
+queue.oncall_put("b", failed="RuntimeError: no")
+assert risk.failure("b") == "RuntimeError: no"
+queue.oncall_put("b", failed=None)
+assert risk.failure("b") is None
 queue.DIR = pathlib.Path(tempfile.mkdtemp())
 print("on-call board: ok")
 

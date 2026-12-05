@@ -66,7 +66,7 @@ def _replay_closed():
 def replay_dialog():
     """Where the replay starts and how fast it goes. A modal: too much for the sidebar, and set once per run."""
     st.html(look.inset("The agents walk through the log hour by hour, from the hour you choose, and queue what needs a "
-                       "human. Nothing is executed."))
+                       "human."))
     try:
         ticks = origins()
     except (Exception, SystemExit) as e:
@@ -108,8 +108,7 @@ def sidebar():
 def rail_note():
     """The foot of the sidebar, on every view."""
     model = "mock, fixed rules" if agent.mocked() else os.getenv("MISTRAL_MODEL", "mistral-large-latest")
-    st.sidebar.html(look.rail_note([("brain", f"Agents: {model}"),
-                                    ("info", "Nothing is ever executed: a decision is only recorded.")]))
+    st.sidebar.html(look.rail_note([("brain", f"Agents: {model}")]))
 
 
 def header(was_running):
@@ -182,7 +181,7 @@ def decide(inc, approved, comment):
         except Exception as e:
             error = str(e)[:200]
     queue.decide(inc["id"], approved, logged, comment, error)
-    message = f"{'Approved' if approved else 'Rejected'}: {LABEL[inc['action']]} on {inc['net']}. Nothing was executed."
+    message = f"{'Approved' if approved else 'Rejected'}: {LABEL[inc['action']]} on {inc['net']}."
     if not logged:
         message += " Not recorded in Langfuse."
     if error:
@@ -296,7 +295,7 @@ def triage():
             volume = "login to check" if median is None else f"{median:,.0f} expected"
             priority = ":red-badge[P1]" if inc.get("priority") == "P1" else inc.get("priority", "P2")
             label = (f"{priority} · **{inc['net']}**  \n"
-                     f"{LABEL[inc['action']]} · {volume} · {when(inc['t'])}")
+                     f"{LABEL[inc['action']]} · {volume}  \n{when(inc['t'])}")
             chosen = inc["id"] == st.session_state["selected"]
             if st.button(label, key=f"sel-{inc['id']}", type="primary" if chosen else "secondary", width="stretch"):
                 st.session_state["selected"] = inc["id"]
