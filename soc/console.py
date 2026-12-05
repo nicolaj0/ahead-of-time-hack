@@ -1,6 +1,7 @@
 """The analyst's console. Order of reading: what needs me, how bad, what is proposed, the evidence, decide.
 Facts come from code; the models' words are short labels, and everything longer is one click away."""
 import os
+import time
 
 import altair as alt
 import pandas as pd
@@ -13,6 +14,7 @@ from soc.agents import harness, queue, sources
 FIXTURE = os.getenv("SOC_FIXTURE") == "1"  # offline tests only: synthetic data instead of ClickHouse
 DEMO_START = pd.Timestamp("2018-01-03 03:00")  # a stretch of the log with campaigns escalating
 URGENT = ("token budget reached", "agents paused after repeated failures", "agents failed")
+AGENTS = ("data", "forecast", "orchestrator", "critic", "drafter")
 LABEL = {"monitor": "MONITOR", "rate_limit": "RATE LIMIT", "block": "BLOCK"}
 
 
@@ -65,8 +67,8 @@ def sidebar():
         start_at = st.selectbox("Replay from (log time)", ticks, format_func=lambda t: f"{t:%Y-%m-%d %H:00}",
                                 index=ticks.index(DEMO_START) if DEMO_START in ticks else 0)
         c1, c2 = st.columns(2)
-        start = c1.button("▶ Start", type="primary", disabled=running or not ticks, width="stretch")
-        if c2.button("■ Stop", disabled=not running, width="stretch"):
+        start = c1.button("Start", type="primary", disabled=running or not ticks, width="stretch")
+        if c2.button("Stop", disabled=not running, width="stretch"):
             harness.stop()
             st.rerun()
         with st.expander("Settings"):
@@ -87,9 +89,9 @@ def header(was_running):
     run, state, events = current_run()
     tick, holds = last(events, "tick"), last(events, "holds")
     spent, budget = queue.spent_today(), int(os.getenv("SOC_TOKEN_BUDGET") or 30000)
-    icon = {"Running": "🟢", "Starting": "🟡", "Failed": "🔴"}.get(state, "⚪")
+    color = {"Running": "green", "Starting": "orange", "Failed": "red"}.get(state, "gray")
     line, skipped, watched = st.columns([6, 2, 2], vertical_alignment="center")
-    line.markdown(f"{icon} **{state}** · log {when(tick['t']) if tick else '-'} · **{len(queue.pending())} waiting** · "
+    line.markdown(f":{color}-badge[{state}] log {when(tick['t']) if tick else '-'} · **{len(queue.pending())} waiting** · "
                   f"tokens {spent / 1000:.1f}k / {budget / 1000:.0f}k")
     for column, title, items, total in (
             (skipped, "Not analysed", holds["items"] if holds else [], holds["total"] if holds else 0),
@@ -129,7 +131,7 @@ def chart(inc):
     if inc.get("threshold"):
         pace = pd.DataFrame({"value": [inc["threshold"] / 6]})
         layers.append(alt.Chart(pace).mark_rule(color="#e45756", strokeDash=[2, 2]).encode(y=y("value")))
-    return alt.layer(*layers).properties(height=160)
+    return alt.layer(*layers).properties(height=140)
 
 
 def decide(inc, approved, comment):
@@ -169,19 +171,17 @@ def detail(inc):
               help=f"{facts['distinct_ips']} IPs, {facts['distinct_users_tried']} users tried")
     c4.metric("Accepted logins", facts["accepted_logins"])
     st.altair_chart(chart(inc), width="stretch")
-    if inc["forecast"]:
-        st.caption("Blue: seen · orange: forecast median and q10-q90 band · red: hourly pace of the alert threshold")
-    why, risk = st.columns([3, 2])
-    why.markdown("**Why**\n" + "\n".join(f"- {r}" for r in inc.get("reasons", [])))
-    risk.markdown(f"**Risk** ({inc['price']} cost)  \n{inc.get('risk', inc['side_effect'])}")
-    st.code(inc["rule"], language="bash", wrap_lines=True)
+    st.markdown("\n".join(f"- {r}" for r in inc.get("reasons", [])))
+    st.markdown(f"**Risk** ({inc['price']} cost): {inc.get('risk', inc['side_effect'])}")
+    st.code(inc["rule"], language="bash")
     note, yes, no = st.columns([4, 1, 1], vertical_alignment="bottom")
     comment = note.text_input("Comment", key=f"c-{inc['id']}", placeholder="Why (optional)", label_visibility="collapsed")
-    for column, label, approved in ((yes, "✅ Approve", True), (no, "❌ Reject", False)):
+    for column, label, approved in ((yes, "Approve", True), (no, "Reject", False)):
         if column.button(label, key=f"{approved}-{inc['id']}", width="stretch"):
             decide(inc, approved, comment)
             st.rerun()
     with st.expander("Reasoning and trace"):
+        st.caption("Chart: blue seen · orange forecast median and q10-q90 band · red hourly pace of the alert threshold")
         st.markdown(f"**Critic:** {inc['critic_note']}")
         for line in inc.get("guardrails", []):
             st.markdown(f"**{line}**")
@@ -191,8 +191,39 @@ def detail(inc):
             st.markdown(f"[Open the full Langfuse trace]({url})")
 
 
+def live_strip():
+    """While the service runs: which agent is working on what right now, or why none is."""
+    _, state, events = current_run()
+    if state not in ("Running", "Starting"):
+        return
+    started = last(events, "incident_started")
+    seen = [e for e in events if started and e.get("id") == started["id"]]
+    end = next((e for e in seen if e["kind"] in ("incident", "error")), None)
+    if started and not end:
+        steps = {e["agent"]: e for e in seen if e["kind"] == "step"}
+        # the orchestrator calls the data and forecast agents itself, so it is the one at work until it answers
+        working = next((a for a in ("orchestrator", "critic", "drafter") if a not in steps), "drafter")
+        since = max(e["at"] for e in [started] + [s for a, s in steps.items() if a in ("orchestrator", "critic")])
+        with st.container(border=True):
+            st.markdown(f"**Agents on {started['net']}** · log {when(started['t'])} · {time.time() - since:.0f} s")
+            st.markdown(" &nbsp;→&nbsp; ".join(
+                f":green-badge[{a}: done]" if a in steps else f":orange-badge[{a}: working]" if a == working
+                else f":gray-badge[{a}]" for a in AGENTS))
+            st.caption("  ·  ".join(f"{a}: {result_of(steps[a])}" for a in AGENTS if a in steps) or "Calling the model…")
+        return
+    holds = last(events, "holds")
+    reasons = {h["reason"] for h in holds["items"]} if holds else set()
+    why = next((r for r in ("token budget reached", "agents paused after repeated failures",
+                            "waiting for human decisions") if r in reasons), "no new alert to analyse")
+    if end and end["kind"] == "error":
+        st.error(f"{started['net']}: {end['message']}")
+    st.caption(f"Triage running, no agent at work: {why}"
+               + (f" ({len(queue.pending())} waiting)" if why == "waiting for human decisions" else ""))
+
+
 def triage():
-    """Queue on the left, the selected incident on the right."""
+    """The agents at work, then the queue on the left and the selected incident on the right."""
+    live_strip()
     if "last_decision" in st.session_state:
         st.success(st.session_state["last_decision"])
     items, done = queue.incidents(), queue.decisions()
@@ -208,7 +239,8 @@ def triage():
         for inc in waiting:
             median = expected(inc)
             volume = "login to check" if median is None else f"{median:,.0f} expected"
-            label = (f"{'🔴' if inc.get('priority') == 'P1' else '🟠'} **{inc['net']}**  \n"
+            priority = ":red[**P1**]" if inc.get("priority") == "P1" else inc.get("priority", "P2")
+            label = (f"{priority} · **{inc['net']}**  \n"
                      f"{LABEL[inc['action']]} · {volume} · {when(inc['t'])}")
             chosen = inc["id"] == st.session_state["selected"]
             if st.button(label, key=f"sel-{inc['id']}", type="primary" if chosen else "secondary", width="stretch"):

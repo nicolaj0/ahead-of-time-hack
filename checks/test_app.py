@@ -37,6 +37,7 @@ for _ in range(120):
 print("detail:", [(m.label, m.value) for m in at.metric])
 print("subheaders:", [s.value for s in at.subheader])
 assert passed(at), [c.value for c in at.code]
+assert any("Agents on" in m.value for m in at.markdown) or any("Triage running" in c.value for c in at.caption)
 button(at, "Approve").click().run()
 assert not at.exception, at.exception
 print("decision:", [s.value for s in at.success])
@@ -44,7 +45,7 @@ assert at.success
 
 button(at, "Stop").click().run()
 assert not at.exception, at.exception
-assert any("**Stopped**" in m.value for m in at.markdown)
+assert any("badge[Stopped]" in m.value for m in at.markdown)
 
 # Forecast lab
 lab = AppTest.from_file(APP, default_timeout=300)
