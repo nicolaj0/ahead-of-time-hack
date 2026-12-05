@@ -2,6 +2,7 @@
 Facts come from code; the models' words are short labels, and everything longer is one click away."""
 import os
 import time
+from html import escape
 
 import altair as alt
 import pandas as pd
@@ -9,6 +10,7 @@ import streamlit as st
 from langfuse import get_client
 
 from hack import agent
+from soc import look
 from soc.agents import harness, queue, sources
 
 FIXTURE = os.getenv("SOC_FIXTURE") == "1"  # offline tests only: synthetic data instead of ClickHouse
@@ -89,10 +91,12 @@ def header(was_running):
     run, state, events = current_run()
     tick, holds = last(events, "tick"), last(events, "holds")
     spent, budget = queue.spent_today(), int(os.getenv("SOC_TOKEN_BUDGET") or 30000)
-    color = {"Running": "green", "Starting": "orange", "Failed": "red"}.get(state, "gray")
-    line, skipped, watched = st.columns([6, 2, 2], vertical_alignment="center")
-    line.markdown(f":{color}-badge[{state}] log {when(tick['t']) if tick else '-'} · **{len(queue.pending())} waiting** · "
-                  f"tokens {spent / 1000:.1f}k / {budget / 1000:.0f}k")
+    kind = {"Running": "", "Starting": "warn", "Failed": "warn"}.get(state, "quiet")
+    pills = (look.pill(state, kind) + look.pill(f"{len(queue.pending())} waiting")
+             + look.pill(f"tokens {spent / 1000:.1f}k / {budget / 1000:.0f}k", "quiet"))
+    badge = ("SYNTHETIC DATA (test mode) · " if FIXTURE else "") + f"log {when(tick['t']) if tick else '-'}"
+    st.html(look.top("Agent replay", pills, badge))  # a full line: it must not wrap when the sidebar is open
+    skipped, watched, _ = st.columns([2, 2, 6])
     for column, title, items, total in (
             (skipped, "Not analysed", holds["items"] if holds else [], holds["total"] if holds else 0),
             (watched, "On watch", tick["watch"] if tick else [], tick["n_watch"] if tick else 0)):
@@ -100,8 +104,6 @@ def header(was_running):
             st.dataframe(pd.DataFrame(items), hide_index=True)
             if total > len(items):
                 st.caption(f"First {len(items)} of {total}.")
-    if FIXTURE:
-        st.error("SYNTHETIC DATA (test mode)")
     for h in (holds["items"] if holds else []):
         if h["priority"] == "P1" and h["reason"] in URGENT:
             st.error(f"POSSIBLE COMPROMISE NOT ANALYSED: {h['net']} since {when(h.get('since', ''))} ({h['reason']}). "
@@ -123,20 +125,21 @@ def expected(inc):
 
 
 def chart(inc):
-    """Past 72 h, then the forecast with its band. Log-like scale: campaigns span four orders of magnitude."""
+    """Past 72 h, then the forecast with its band. Log-like scale: campaigns span four orders of magnitude.
+    Draw it with `theme=None`: it carries the shared chart look."""
     scale = alt.Scale(type="symlog")
     axis = alt.Axis(values=[0, 10, 100, 1000, 10000, 100000], format=",d")
     y = lambda col: alt.Y(f"{col}:Q", scale=scale, axis=axis, title="failed / h (log)")
     h = pd.DataFrame(inc["history"], columns=["date", "value"])
-    layers = [alt.Chart(h).mark_line(color="#4c78a8").encode(x=alt.X("date:T", title=None), y=y("value"))]
+    layers = [alt.Chart(h).mark_line(color=look.CHART["seen"]).encode(x=alt.X("date:T", title=None), y=y("value"))]
     if inc["forecast"]:
         f = pd.DataFrame(inc["forecast"], columns=["date", "q10", "median", "q90"])
-        layers += [alt.Chart(f).mark_area(opacity=0.25, color="#f58518").encode(x="date:T", y=y("q10"), y2="q90:Q"),
-                   alt.Chart(f).mark_line(color="#f58518", strokeDash=[4, 3]).encode(x="date:T", y=y("median"))]
+        layers += [alt.Chart(f).mark_area(opacity=0.75, color=look.CHART["band"]).encode(x="date:T", y=y("q10"), y2="q90:Q"),
+                   alt.Chart(f).mark_line(color=look.CHART["median"], strokeDash=[7, 4]).encode(x="date:T", y=y("median"))]
     if inc.get("threshold"):
         pace = pd.DataFrame({"value": [inc["threshold"] / 6]})
-        layers.append(alt.Chart(pace).mark_rule(color="#e45756", strokeDash=[2, 2]).encode(y=y("value")))
-    return alt.layer(*layers).properties(height=140)
+        layers.append(alt.Chart(pace).mark_rule(color=look.CHART["threshold"], strokeDash=[6, 4]).encode(y=y("value")))
+    return look.chart_theme(alt.layer(*layers), 160)
 
 
 def decide(inc, approved, comment):
@@ -168,23 +171,23 @@ def run_cost(usage):
 
 def detail(inc):
     level = f"{inc.get('priority', 'P2')} · {str(inc.get('level', '')).upper()}"
-    st.markdown(f"#### {inc['net']} &nbsp; :{'red' if inc.get('priority') == 'P1' else 'orange'}-badge[{level}] "
-                f":gray-badge[{when(inc['t'])}]")
+    st.html(look.top(inc["net"], look.pill(level, "act" if inc.get("priority") == "P1" else "warn")
+                     + look.pill(when(inc["t"]), "quiet"), kind="big"))
     if inc.get("alert"):
         st.error(inc["alert"])
     critic = f"critic lowered it from {LABEL[inc['proposed']]}" if inc["downgraded"] else "critic agrees"
-    st.markdown(f"**Proposed: {LABEL[inc['action']]}** · {critic} · confidence {inc['confidence']}  \n"
-                f"{inc.get('headline', '')}")
+    st.html(look.lead(f"Proposed: {LABEL[inc['action']]}", f"{critic} · confidence {inc['confidence']}",
+                      inc.get("headline", "")))
     median, threshold, facts = expected(inc), inc.get("threshold"), inc["facts"]
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Expected, next 6 h", "no forecast" if median is None else f"{median:,.0f}",
-              help="Median forecast of failed attempts (Timestral)")
-    c2.metric("vs threshold", f"{median / threshold:,.0f}×" if median is not None and threshold else "-",
-              help=f"Alert threshold: {threshold:,.0f} in 6 h" if threshold else None)
-    c3.metric("Attacks, last 24 h", f"{facts['attacks']:,}",
-              help=f"{facts['distinct_ips']} IPs, {facts['distinct_users_tried']} users tried")
-    c4.metric("Accepted logins", facts["accepted_logins"])
-    st.altair_chart(chart(inc), width="stretch")
+    st.html(look.figures([
+        ("Expected, next 6 h", "no forecast" if median is None else f"{median:,.0f}", "amber",
+         "Median forecast of failed attempts (Timestral)"),
+        ("vs threshold", f"{median / threshold:,.0f}×" if median is not None and threshold else "-", "",
+         f"Alert threshold: {threshold:,.0f} in 6 h" if threshold else None),
+        ("Attacks, last 24 h", f"{facts['attacks']:,}", "",
+         f"{facts['distinct_ips']} IPs, {facts['distinct_users_tried']} users tried"),
+        ("Accepted logins", facts["accepted_logins"])]))
+    st.altair_chart(chart(inc), width="stretch", theme=None)
     st.markdown("\n".join(f"- {r}" for r in inc.get("reasons", [])))
     st.markdown(f"**Risk** ({inc['price']} cost): {inc.get('risk', inc['side_effect'])}")
     if inc.get("checks"):
@@ -194,12 +197,14 @@ def detail(inc):
     note, yes, no = st.columns([4, 1, 1], vertical_alignment="bottom")
     comment = note.text_input("Comment", key=f"c-{inc['id']}", placeholder="Why (optional)", label_visibility="collapsed")
     for column, label, approved in ((yes, "Approve", True), (no, "Reject", False)):
-        if column.button(label, key=f"{approved}-{inc['id']}", width="stretch"):
+        if column.button(label, key=f"{approved}-{inc['id']}", width="stretch",
+                         type="primary" if approved else "secondary"):
             decide(inc, approved, comment)
             st.rerun()
     st.caption(run_cost(inc["usage"]))
     with st.expander("Reasoning and trace"):
-        st.caption("Chart: blue seen · orange forecast median and q10-q90 band · red hourly pace of the alert threshold")
+        st.caption("Chart: white seen · light blue forecast median and q10-q90 band · amber hourly pace of the alert "
+                   "threshold")
         st.markdown(f"**Critic:** {inc['critic_note']}")
         for line in inc.get("guardrails", []):
             st.markdown(f"**{line}**")
@@ -222,12 +227,14 @@ def live_strip():
         # the orchestrator calls the data and forecast agents itself, so it is the one at work until it answers
         working = next((a for a in ("orchestrator", "critic", "drafter") if a not in steps), "drafter")
         since = max(e["at"] for e in [started] + [s for a, s in steps.items() if a in ("orchestrator", "critic")])
-        with st.container(border=True):
-            st.markdown(f"**Agents on {started['net']}** · log {when(started['t'])} · {time.time() - since:.0f} s")
-            st.markdown(" &nbsp;→&nbsp; ".join(
-                f":green-badge[{a}: done]" if a in steps else f":orange-badge[{a}: working]" if a == working
-                else f":gray-badge[{a}]" for a in AGENTS))
-            st.caption("  ·  ".join(f"{a}: {result_of(steps[a])}" for a in AGENTS if a in steps) or "Calling the model…")
+        pills = " → ".join(
+            look.pill(f"{a}: done") if a in steps else look.pill(f"{a}: working", "warn") if a == working
+            else look.pill(a, "quiet") for a in AGENTS)
+        said = "  ·  ".join(f"{a}: {result_of(steps[a])}" for a in AGENTS if a in steps) or "Calling the model…"
+        st.html(look.block(
+            f'<p class="eyebrow">Agents at work</p><p><b>Agents on {escape(started["net"])}</b> · log '
+            f'{escape(when(started["t"]))} · {time.time() - since:.0f} s</p><div class="steps">{pills}</div>'
+            f'<p class="muted">{escape(said)}</p>', "panel"))
         return
     holds = last(events, "holds")
     reasons = set(holds.get("now", [])) if holds else set()
@@ -248,7 +255,7 @@ def triage():
     waiting = sorted((i for i in items if i["id"] not in done),
                      key=lambda i: (i.get("priority", "P2"), -(expected(i) or 0), i["t"]))
     left, right = st.columns([2, 5], gap="medium")
-    with left:
+    with left, st.container(key="queue"):
         if not waiting:
             st.info("Nothing is waiting for you.")
         ids = [i["id"] for i in waiting]
@@ -257,7 +264,7 @@ def triage():
         for inc in waiting:
             median = expected(inc)
             volume = "login to check" if median is None else f"{median:,.0f} expected"
-            priority = ":red[**P1**]" if inc.get("priority") == "P1" else inc.get("priority", "P2")
+            priority = ":red-badge[P1]" if inc.get("priority") == "P1" else inc.get("priority", "P2")
             label = (f"{priority} · **{inc['net']}**  \n"
                      f"{LABEL[inc['action']]} · {volume} · {when(inc['t'])}")
             chosen = inc["id"] == st.session_state["selected"]
@@ -274,7 +281,7 @@ def triage():
     with right:
         selected = next((i for i in waiting if i["id"] == st.session_state["selected"]), None)
         if selected:
-            with st.container(border=True):
+            with st.container(key="panel-detail"):
                 detail(selected)
 
 
@@ -297,14 +304,15 @@ def activity():
     _, _, events = current_run()
     end = last(events, "pass_finished")
     if end:
-        st.subheader(f"Pass {end['number']} results: did the escalations follow?")
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("`act` alerts replayed", end["caught"] + end["false_alarms"])
-        c2.metric("Escalation followed", end["caught"], help="At least the threshold of failed attempts in the next 6 h")
-        c3.metric("False alarms", end["false_alarms"])
-        c4.metric("Agents: action matched outcome", f"{end['matched']} / {end['scored']}" if end.get("scored") else "-",
-                  help="Our eval (Langfuse score escalation_correct), over the incidents the agents analysed in this "
-                       "run: rate limit or block when the escalation followed, monitor when it did not")
+        st.html(look.heading("Did the escalations follow?", f"Pass {end['number']} results"))
+        with st.container(key="panel-results"):
+            st.html(look.figures([
+                ("act alerts replayed", end["caught"] + end["false_alarms"]),
+                ("Escalation followed", end["caught"], "amber", "At least the threshold of failed attempts in the next 6 h"),
+                ("False alarms", end["false_alarms"]),
+                ("Agents: action matched outcome", f"{end['matched']} / {end['scored']}" if end.get("scored") else "-", "",
+                 "Our eval (Langfuse score escalation_correct), over the incidents the agents analysed in this run: rate "
+                 "limit or block when the escalation followed, monitor when it did not")]))
     started = {e["id"]: e for e in events if e["kind"] == "incident_started"}
     run = harness.current() or {}
     for e in events:

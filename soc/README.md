@@ -77,8 +77,19 @@ python checks/test_soc.py                                      # offline test: s
 The console works on ClickHouse. For tests only: `--fixture` (or `SOC_FIXTURE=1` for the console) uses synthetic
 data, shown as such, and `MISTRAL_MOCK=1` replaces the agents with fixed rules.
 
-Tabs: **Triage** (queue and the selected incident: figures, chart, three reasons, the rule, approve or reject),
-**Activity** (each agent step), **Forecast lab**.
+The sidebar, closed by default, switches between three views, and holds **Demo: simulated attack** on the first two
+(off on synthetic data).
+
+**On call** (default) reads B's live forecast. One network that needs a decision fills the panel: the agents'
+recommendation with its reasons and its risk, the two other responses, or reject and escalate to the SOC lead. Under
+it: the forecast, what stands out, what the backtest says about this kind of alert, and the run with its Langfuse
+trace. The other networks at risk are listed and can be brought into the panel. The agents run once per network and
+forecast, for the network on screen; the result is kept in `oncall.json` in the queue directory. If they fail,
+nothing is recommended. Mock agents are used only with `MISTRAL_MOCK=1`. The look every view shares is in
+`soc/look.py`; what only this screen needs is in `soc/oncall_view.py`.
+
+**Agent replay**: **Triage** (queue and the selected incident: figures, chart, three reasons, the rule, approve or
+reject) and **Activity** (each agent step). **Forecast lab**: the sample series.
 
 The harness (`soc/agents/run.py`) walks through the origins of `ssh_forecasts` hour by hour. It does not forecast:
 the levels are B's. Each hour, in code:
@@ -142,6 +153,9 @@ Each run (~5 s on CPU) appends real-format OpenSSH lines to `ssh_raw`, rebuilds 
 Options: `--start "2018-01-07 18:00" --hours N --seed 1`.
 
 **From the console** (`soc/demo_panel.py`, off on synthetic data), sidebar expander **Demo: simulated attack**:
+
+On the **On call** view there is no agents checkbox and no harness pass: the screen reads the new live forecast at once,
+and its own agents analyse the network in the panel. The steps below are the **Agent replay** view's.
 
 1. Pick a scenario (escalation for an `act` row), keep **Then run the agents on it** ticked, click **Inject attack**.
    It stops the replay if this console started one, injects (same work as the CLI, ~5 s), shows the network's

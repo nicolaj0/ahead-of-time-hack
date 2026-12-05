@@ -1,8 +1,11 @@
 """Where the agents get their data. Both sources answer the same five questions, each with a bounded read:
 ticks(), candidates(t), signals(t, min_failed), facts(net, t), history(net, t).
+The on-call screen asks two more: risk() (B's live forecast, from ssh_risk) and scoreboard() (from ssh_backtests).
 
 ClickHouse reads the tables of A and B (see soc/README.md) and never writes to them. The forecasts and the alert
 levels are B's: `act` when the median total of the next 6 h reaches the threshold, `watch` when only the q90 does."""
+import os
+
 import numpy as np
 import pandas as pd
 
@@ -98,6 +101,38 @@ class ClickHouse:
         index = pd.date_range(t - (HISTORY_HOURS - 1) * HOUR, t, freq="h")
         return pd.Series({pd.Timestamp(h): float(v) for h, v in rows}, dtype=float).reindex(index).fillna(0.0)
 
+    def risk(self):
+        """B's live forecast as the on-call screen needs it: every network that is not `ok`, with its 6 points,
+        and the names of the `ok` ones."""
+        rows = self.c.query("""SELECT network, origin, level, threshold, next_6h_q10, next_6h_median, next_6h_q90,
+            last_6h, accepted_logins, run_id FROM ssh_risk""").result_rows
+        if not rows:
+            raise RuntimeError("ssh_risk is empty: there is no live forecast (run `python -m soc.backtest`).")
+        at, run_id, threshold = pd.Timestamp(max(r[1] for r in rows)), rows[0][9], float(rows[0][3])
+        flagged = [{"net": r[0], "level": r[2], "threshold": threshold, "q10": float(r[4]), "median": float(r[5]),
+                    "q90": float(r[6]), "last_6h": int(r[7] or 0), "accepted_logins": int(r[8] or 0),
+                    "forecast": None} for r in rows if r[2] != "ok"]
+        names = [r["net"] for r in flagged]
+        if names:
+            points = self.c.query("""SELECT network, ts, q10, median, q90 FROM ssh_forecasts
+                WHERE run_id = %(run)s AND network IN %(nets)s ORDER BY network, ts""",
+                                  parameters={"run": run_id, "nets": names}).result_rows
+            frame = pd.DataFrame(points, columns=["net", "ts", "q10", "median", "q90"])
+            by_net = {net: g.set_index("ts")[["q10", "median", "q90"]] for net, g in frame.groupby("net")}
+            for r in flagged:
+                r["forecast"] = by_net.get(r["net"])
+        return {"at": at, "run_id": run_id, "threshold": threshold, "rows": flagged,
+                "quiet": [r[0] for r in rows if r[2] == "ok"]}
+
+    def scoreboard(self):
+        """The latest backtest, `act` rule against persistence (the last hour repeated), or None."""
+        *values, n = self.c.query("""SELECT argMax(at_risk, created), argMax(caught_median, created),
+            argMax(false_alarms_median, created), argMax(caught_persistence, created),
+            argMax(false_alarms_persistence, created), argMax(held_out_hours, created), count()
+            FROM ssh_backtests""").result_rows[0]
+        keys = ("at_risk", "caught", "false_alarms", "caught_simple", "false_alarms_simple", "held_out_hours")
+        return dict(zip(keys, map(int, values))) if n else None
+
 
 class Fixture:
     """SYNTHETIC data (documentation and test IP ranges), in memory only. For development, never for results.
@@ -164,3 +199,17 @@ class Fixture:
 
     def history(self, net, t):
         return self._series[net].loc[t - (HISTORY_HOURS - 1) * HOUR: t]
+
+    def risk(self):
+        """The forecast of one replayed hour stands in for the live one (SOC_FIXTURE_LIVE: which hour; -1 is calm)."""
+        t = self._ticks[int(os.getenv("SOC_FIXTURE_LIVE") or 2)]
+        rows = [{"net": c["net"], "level": c["level"], "threshold": self.threshold,
+                 "q10": float(c["forecast"]["q10"].sum()), "median": float(c["forecast"]["median"].sum()),
+                 "q90": float(c["forecast"]["q90"].sum()), "last_6h": c["last_6h"],
+                 "accepted_logins": len(self._logins.get(c["net"], [])), "forecast": c["forecast"]}
+                for c in self.candidates(t)]
+        quiet = sorted(set(self._series) - {r["net"] for r in rows})
+        return {"at": t, "run_id": "fixture-live", "threshold": self.threshold, "rows": rows, "quiet": quiet}
+
+    def scoreboard(self):
+        return None

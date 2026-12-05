@@ -38,6 +38,16 @@ def matches_outcome(action, escalated):
     return (action != "monitor") == bool(escalated)
 
 
+def login_checks(net):
+    """What to run by hand after an accepted login from `net`: a firewall rule cannot undo a login."""
+    prefix = net.rsplit(".", 1)[0].replace(".", "[.]")
+    return [f"last -i | grep '{prefix}[.]'            # who logged in from this network",
+            f"ss -tnp state established dst {net}      # sessions still open",
+            "# unknown user: loginctl terminate-user USER && usermod -L USER, then rotate its keys"]
+
+
+
+
 def short(text, limit):
     """One line of at most `limit` characters: the screen stays scannable whatever the model writes."""
     line = " ".join(str(text or "").split())
@@ -201,10 +211,7 @@ def drafter(net, action, proposal, review, facts, fc, usage, priority):
         alert = (f"CHECK THIS LOGIN FIRST: {facts['accepted_logins']} accepted login(s) from a network with failed "
                  "attempts. The rule below does not contain a compromise: it leaves open sessions and stolen "
                  "passwords as they are.")
-        prefix = net.rsplit(".", 1)[0].replace(".", "[.]")
-        checks = [f"last -i | grep '{prefix}[.]'            # who logged in from this network",
-                  f"ss -tnp state established dst {net}      # sessions still open",
-                  "# unknown user: loginctl terminate-user USER && usermod -L USER, then rotate its keys"]
+        checks = login_checks(net)
     return {"headline": short(out.get("headline") or f"SSH activity from {net}", 80),
             "risk": short(out.get("risk") or ACTIONS[action]["side_effect"], 120), "alert": alert, "checks": checks,
             "rule": ACTIONS[action]["rule"].format(net=net)}

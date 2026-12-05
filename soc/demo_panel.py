@@ -7,12 +7,13 @@ the backtest nor writes ssh_backtests. Off on synthetic data (SOC_FIXTURE=1): th
 import os
 import threading
 import time
+from html import escape
 
 import pandas as pd
 import streamlit as st
 
 from hack import data
-from soc import simulate
+from soc import look, simulate
 from soc.agents import harness, queue
 
 EXPECTED = {"escalation": "203.0.113.0/24, ramps to ~500 attempts/h over 8 h: should reach act",
@@ -79,7 +80,8 @@ def _follow():
     st.caption("Agents running on the injected hour…")
 
 
-def render(fixture=False):
+def render(fixture=False, replay=True):
+    """`replay=False` on the on-call screen: no harness pass is offered, the screen asks the agents itself."""
     if fixture:  # synthetic data: no ClickHouse, nothing to inject into
         return
     try:
@@ -90,14 +92,15 @@ def render(fixture=False):
             st.caption(f"Demo panel off (ClickHouse: {str(e)[:120]})")
         return
     if loaded:  # above the tabs, whichever tab is open, until Reset
-        st.warning(f"**SIMULATED ATTACK LOADED** · {loaded:,} simulated lines (host SIMLAB, line_no ≥ 100,000,000, "
-                   "RFC 5737 addresses) on this ClickHouse service. Everyone using it sees them. "
-                   "Reset before any backtest.")
+        st.html(look.block(
+            f"<p><b>SIMULATED ATTACK LOADED</b> · {loaded:,} simulated lines (host SIMLAB, line_no ≥ 100,000,000, "
+            "RFC 5737 addresses) on this ClickHouse service. Everyone using it sees them. Reset before any backtest.</p>",
+            "strip"))
     with st.sidebar, st.expander("Demo: simulated attack", expanded=bool(loaded)):
         name = st.selectbox("Scenario", list(EXPECTED), key="demo_scenario")
         st.caption(EXPECTED[name])
-        agents = st.checkbox("Then run the agents on it", value=True, key="demo_agents",
-                             help="Stops the replay if it runs, then one harness pass on the injected hour")
+        agents = replay and st.checkbox("Then run the agents on it", value=True, key="demo_agents",
+                                        help="Stops the replay if it runs, then one harness pass on the injected hour")
         ok = True
         if _shared():
             ok = st.checkbox(f"Shared service ({_host()[:30]}): everyone sees the simulated data", key="demo_ok")
@@ -112,6 +115,7 @@ def render(fixture=False):
             r = _locked(lambda: simulate.run_scenario(name, c=c), f"Injecting {name}, rebuilding, forecasting…")
             if r:
                 st.session_state["demo_result"] = r
+                st.cache_data.clear()  # the on-call screen reads the new forecast at once
                 if agents and r["risk"] and r["risk"]["level"] != "ok":
                     _send_to_agents(r["origin"])
                 st.rerun()
@@ -123,6 +127,7 @@ def render(fixture=False):
             r = _locked(lambda: simulate.reset_scenarios(c=c), "Removing simulated lines, rebuilding…")
             if r:
                 st.session_state.pop("demo_result", None)
+                st.cache_data.clear()
                 st.session_state["demo_reset"] = r
                 st.rerun()
         if "demo_error" in st.session_state:
@@ -139,8 +144,8 @@ def _show(c, loaded):
     if loaded and r:
         row = simulate.risk_row(c, r["network"])  # read again: someone else may have changed it
         level = row["level"] if row else "absent"
-        color = {"act": "red", "watch": "orange"}.get(level, "gray")
-        st.markdown(f"**{r['network']}** :{color}-badge[{level}]")
+        kind = {"act": "act", "watch": "warn"}.get(level, "quiet")
+        st.html(look.block(f'<b class="num">{escape(r["network"])}</b>{look.pill(level, kind)}', "line"))
         st.caption(f"{r['lines']:,} lines, {r['attempts']:,} failed attempts in {r['hours']} h · "
                    + ", ".join(f"{k} {v:.1f} s" for k, v in r["timings"].items()) + f" · total {r['total']:.1f} s")
         if row:

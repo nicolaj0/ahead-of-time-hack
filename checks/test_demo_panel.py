@@ -31,7 +31,7 @@ latest_bt = lambda: c.query("SELECT count(), argMax(run_id, created) FROM ssh_ba
 
 
 def banner(at):
-    return any("SIMULATED ATTACK LOADED" in w.value for w in at.warning)
+    return any("SIMULATED ATTACK LOADED" in e.proto.body for e in at.get("html"))
 
 
 def button(at, label):
@@ -41,7 +41,9 @@ def button(at, label):
 assert simulate.loaded(c) == 0, "simulated lines already loaded: run `python -m soc.simulate --reset` first"
 before = latest_bt()
 try:
-    at = AppTest.from_file(APP, default_timeout=300).run()
+    at = AppTest.from_file(APP, default_timeout=300)
+    at.session_state["view"] = "Agent replay"  # the view that offers the agents' pass
+    at.run()
     assert not at.exception, at.exception
     assert not banner(at) and not button(at, "Inject attack").disabled and button(at, "Reset").disabled
     print("clean state, no banner: ok")
@@ -52,11 +54,11 @@ try:
     assert not at.exception, at.exception
     assert not any(e.value for e in at.error), [e.value for e in at.error]
     print(f"inject from the console: {time.perf_counter() - t:.1f} s")
-    assert banner(at), [w.value for w in at.warning]
+    assert banner(at)
     row = simulate.risk_row(c, "203.0.113.0/24")
     print("ssh_risk:", {k: row[k] for k in ("level", "next_6h_median", "next_6h_q90", "last_6h", "origin")})
     assert row["level"] == "act", row
-    assert any("203.0.113.0/24" in m.value and "red-badge[act]" in m.value for m in at.sidebar.markdown)
+    assert any("203.0.113.0/24" in e.proto.body and "pill act" in e.proto.body for e in at.sidebar.get("html"))
     assert button(at, "Inject attack").disabled  # one scenario at a time
     print("banner and act row: ok")
 
