@@ -1,6 +1,5 @@
 """Agent: reads the forecast and proposes ONE action. It executes nothing: a human approves or rejects it,
 and the decision is recorded in Langfuse on the same trace as the proposal."""
-import functools
 import json
 import os
 
@@ -104,13 +103,19 @@ def propose(context, history, fc, bt=None):
     return result
 
 
-@functools.lru_cache(maxsize=1)
+_langfuse_ok = False
+
+
 def langfuse_ok():
-    """Does Langfuse accept the keys? (sends are asynchronous and never fail at call time)"""
-    try:
-        return bool(get_client().auth_check())
-    except Exception:
-        return False
+    """Does Langfuse accept the keys? (sends are asynchronous and never fail at call time)
+    Only a success is remembered: after a network blip the next call checks again."""
+    global _langfuse_ok
+    if not _langfuse_ok:
+        try:
+            _langfuse_ok = bool(get_client().auth_check())
+        except Exception:
+            _langfuse_ok = False
+    return _langfuse_ok
 
 
 def record_decision(trace_id, approved, comment=""):

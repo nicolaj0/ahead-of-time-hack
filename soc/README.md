@@ -92,10 +92,18 @@ the levels are B's. Each hour, in code:
 On this log the P1 rule never fires in the replayed week: the 178 accepted logins look like lab users. Their real use here is the guardrail: a network with accepted logins is never proposed for `block`.
 
 One incident (`soc/agents/pipeline.py`) is one Langfuse trace: orchestrator (function calling over the data and
-forecast steps), critic (can only downgrade), drafter (the firewall rule itself comes from code). Scores:
-`escalation_correct` (the next 6 h really reached the threshold, B's definition), `critic_downgraded`,
-`human_validation`. Nothing is executed, even after approval. Decisions are also written to `soc_decisions`,
-our only table.
+forecast steps), critic (can only downgrade), drafter (the firewall rule itself comes from code). Each Mistral call
+is a generation with the model that answered, its tokens and its cost (`MISTRAL_PRICE_INPUT` / `_OUTPUT`); the
+console shows the cost of each incident. Scores on the trace:
+
+- `escalation_happened`: the next 6 h really reached the threshold (B's definition).
+- `escalation_correct`, our eval: the proposed action matched what followed (rate limit or block when the
+  escalation happened, monitor when it did not). The harness prints the total, the Activity tab shows it.
+  `act` alerts are right about 9 times in 10 on their own, so the agents only add to it by lowering a false alarm.
+- `critic_downgraded`, and `human_validation` when the analyst decides.
+
+A live forecast has no actual yet, so it gets no eval score. Nothing is executed, even after approval. Decisions
+are also written to `soc_decisions`, our only table.
 
 `rate_limit` gives a whole /24 about 10 new SSH connections an hour (not tested on a Linux host). One harness runs
 at a time; no run erases incidents or decisions, and a replayed pass does not reopen what was analysed.
@@ -139,5 +147,8 @@ Options: `--start "2018-01-07 18:00" --hours N --seed 1`.
 - **Never mixed with the evidence.** The simulator never runs the backtest and never writes `ssh_backtests`.
   **Do not run the full `python -m soc.backtest` while simulated data is loaded** (it refuses to): run
   `python -m soc.simulate --reset` first. The backtest results above are computed on the real log only.
+- The harness reads the newest live forecast, like `ssh_risk`: with the service running, the injected network
+  opens an incident at the end of the current pass (keep passes short for the demo: few hours, 1 s pace), unless
+  the analyst backlog is full.
 - While a scenario is loaded, the live forecast starts from the last simulated hour, so real networks are forecast
   after a few extra quiet hours and their levels can move slightly; `--reset` restores the original live forecast.

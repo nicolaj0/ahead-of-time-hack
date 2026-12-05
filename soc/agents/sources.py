@@ -37,12 +37,14 @@ class ClickHouse:
         self.runs, self.threshold = [], None
 
     def ticks(self):
-        """Forecast origins to walk through: B's latest backtest, then its live forecast (no actuals yet)."""
+        """Forecast origins to walk through: B's latest backtest, then the latest live forecast (no actuals yet).
+        The live run is the newest one, as in B's view ssh_risk: soc.simulate writes a new one at each injection."""
         row = self.c.query("SELECT argMax(run_id, created), argMax(threshold, created), count() FROM ssh_backtests"
                            ).result_rows[0]
         if not row[2]:
             raise SystemExit("No backtest in ClickHouse: run `python -m soc.ingest` then `python -m soc.backtest`.")
-        self.runs, self.threshold = [row[0], row[0].replace("bt-", "live-")], float(row[1])
+        live = self.c.query("SELECT argMax(run_id, created) FROM ssh_forecasts WHERE kind = 'live'").result_rows[0][0]
+        self.runs, self.threshold = [row[0]] + ([live] if live else []), float(row[1])
         rows = self.c.query("SELECT DISTINCT origin FROM ssh_forecasts WHERE run_id IN %(runs)s ORDER BY origin",
                             parameters={"runs": self.runs}).result_rows
         return [pd.Timestamp(r[0]) for r in rows]

@@ -32,6 +32,12 @@ def p1_min_failed():
     return int(os.getenv("SOC_P1_MIN_FAILED") or 5)
 
 
+def matches_outcome(action, escalated):
+    """Our eval of one proposal: acting (rate limit or block) was right if the escalation followed, monitoring was
+    right if it did not."""
+    return (action != "monitor") == bool(escalated)
+
+
 def short(text, limit):
     """One line of at most `limit` characters: the screen stays scannable whatever the model writes."""
     line = " ".join(str(text or "").split())

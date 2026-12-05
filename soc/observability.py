@@ -85,7 +85,9 @@ def chat(messages, tools=None, tool_choice=None, json_mode=True, usage=None, max
     if usage is not None:
         usage.append({**tokens, "cost_usd": sum(cost.values()) if cost else None})
     try:
-        get_client().update_current_generation(model=model, usage_details=tokens, cost_details=cost)
+        # the model that answered, as the API names it: an alias such as mistral-large-latest is resolved here
+        get_client().update_current_generation(model=getattr(r, "model", None) or model, usage_details=tokens,
+                                               cost_details=cost, metadata={"requested_model": model})
     except Exception:
         pass
     if truncated:  # a cut-off answer must never pass for a decision

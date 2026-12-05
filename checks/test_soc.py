@@ -94,7 +94,11 @@ assert not next(i for i in incidents if i["net"] == sources.Fixture.LOW_AND_SLOW
 assert any(h["net"] == sources.Fixture.ESCALATING and h["reason"] == "token budget reached" for h in holds)
 done = next(e for e in events if e["kind"] == "pass_finished")
 assert done["caught"] > 0 and done["false_alarms"] == 0, done
-print("priorities and reserve: ok")
+judged = [i for i in incidents if i["escalation_happened"] is not None]  # the eval: action against what followed
+assert judged and all(i["correct"] == pipeline.matches_outcome(i["action"], i["escalation_happened"]) for i in judged)
+assert all(i["correct"] is None for i in incidents if i["escalation_happened"] is None)
+assert (done["scored"], done["matched"]) == (len(judged), sum(i["correct"] for i in judged)), done
+print("priorities, reserve and eval: ok")
 
 # A P1 only starts if a whole incident still fits in the budget
 incidents, holds, _ = service("--hours", "2", "--token-budget", "30000", spent=21000)
@@ -128,6 +132,8 @@ assert pipeline.guard("block", None, {"accepted_logins": 2}, "P2")[0] == "rate_l
 assert pipeline.guard("rate_limit", "monitor", {"accepted_logins": 1}, "P1")[0] == "rate_limit"
 assert pipeline.guard("rate_limit", "block", {"accepted_logins": 0}, "P2")[0] == "rate_limit"  # never escalates
 assert pipeline.guard("block", "monitor", {"accepted_logins": 0}, "P2")[0] == "monitor"
+assert pipeline.matches_outcome("rate_limit", True) and pipeline.matches_outcome("monitor", False)
+assert not pipeline.matches_outcome("block", False) and not pipeline.matches_outcome("monitor", True)
 print("levels and guardrails: ok")
 
 # Context budget: trims only what is not evidence, and refuses to hide evidence

@@ -157,6 +157,15 @@ def decide(inc, approved, comment):
     st.session_state["last_decision"] = message
 
 
+def run_cost(usage):
+    """What this incident cost, in one line."""
+    cost = usage.get("cost_usd")
+    cached = f", {usage['cached_calls']} from cache" if usage.get("cached_calls") else ""
+    return (f"This analysis: {usage['llm_calls']} Mistral calls{cached} · "
+            f"{usage['input_tokens'] + usage['output_tokens']:,} tokens · "
+            + ("price not set (MISTRAL_PRICE_INPUT / MISTRAL_PRICE_OUTPUT)" if cost is None else f"${cost:.4f}"))
+
+
 def detail(inc):
     level = f"{inc.get('priority', 'P2')} · {str(inc.get('level', '')).upper()}"
     st.markdown(f"#### {inc['net']} &nbsp; :{'red' if inc.get('priority') == 'P1' else 'orange'}-badge[{level}] "
@@ -188,6 +197,7 @@ def detail(inc):
         if column.button(label, key=f"{approved}-{inc['id']}", width="stretch"):
             decide(inc, approved, comment)
             st.rerun()
+    st.caption(run_cost(inc["usage"]))
     with st.expander("Reasoning and trace"):
         st.caption("Chart: blue seen · orange forecast median and q10-q90 band · red hourly pace of the alert threshold")
         st.markdown(f"**Critic:** {inc['critic_note']}")
@@ -288,10 +298,13 @@ def activity():
     end = last(events, "pass_finished")
     if end:
         st.subheader(f"Pass {end['number']} results: did the escalations follow?")
-        c1, c2, c3 = st.columns(3)
+        c1, c2, c3, c4 = st.columns(4)
         c1.metric("`act` alerts replayed", end["caught"] + end["false_alarms"])
         c2.metric("Escalation followed", end["caught"], help="At least the threshold of failed attempts in the next 6 h")
         c3.metric("False alarms", end["false_alarms"])
+        c4.metric("Agents: action matched outcome", f"{end['matched']} / {end['scored']}" if end.get("scored") else "-",
+                  help="Our eval (Langfuse score escalation_correct), over the incidents the agents analysed in this "
+                       "run: rate limit or block when the escalation followed, monitor when it did not")
     started = {e["id"]: e for e in events if e["kind"] == "incident_started"}
     run = harness.current() or {}
     for e in events:

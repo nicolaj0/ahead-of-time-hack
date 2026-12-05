@@ -45,7 +45,7 @@ if lock is None:
 source = sources.Fixture() if args.fixture else sources.ClickHouse()
 run_id = args.run_id or f"replay-{uuid.uuid4().hex[:8]}"
 mode = "MOCK" if agent.mocked() else "Mistral"
-opened = failed = failures_in_a_row = 0
+opened = failed = failures_in_a_row = scored = matched = 0
 paused_until = 0.0
 known_origins = None
 analysed = {}  # network -> latest log hour analysed in this run: a replayed pass never reopens it
@@ -85,7 +85,7 @@ def duplicate_reason(c, t):
 
 def open_incident(c, t):
     """Run the agents on one candidate. Returns None on success, else the reason it was not analysed."""
-    global opened, failed, failures_in_a_row, paused_until, estimate
+    global opened, failed, failures_in_a_row, paused_until, estimate, scored, matched
     net, key = c["net"], f"{run_id}-{opened + failed + 1}"
     queue.emit("incident_started", id=key, net=net, t=t.isoformat(), priority=c["priority"])
     before = observability.TOKENS
@@ -107,11 +107,14 @@ def open_incident(c, t):
         queue.add_spend(used)  # failed incidents spend tokens too
     opened, failures_in_a_row = opened + 1, 0
     truth = None if c["actual_6h"] is None else c["actual_6h"] >= c["threshold"]  # B's definition of at-risk
-    if truth is not None and inc["trace_id"]:
-        get_client().create_score(name="escalation_correct", value=int(truth), data_type="BOOLEAN",
-                                  trace_id=inc["trace_id"])
+    correct = None if truth is None else pipeline.matches_outcome(inc["action"], truth)  # live forecast: no eval yet
+    if truth is not None:
+        scored, matched = scored + 1, matched + int(correct)
+        if inc["trace_id"]:
+            for name, value in (("escalation_happened", truth), ("escalation_correct", correct)):
+                get_client().create_score(name=name, value=int(value), data_type="BOOLEAN", trace_id=inc["trace_id"])
     fc = c["forecast"]
-    inc.update(id=key, run_id=run_id, escalation_happened=truth, login_at=c.get("login_at"),
+    inc.update(id=key, run_id=run_id, escalation_happened=truth, correct=correct, login_at=c.get("login_at"),
                history=[[d.isoformat(), float(v)] for d, v in source.history(net, t).items()],
                forecast=[] if fc is None else [[d.isoformat(), float(r.q10), float(r["median"]), float(r.q90)]
                                                for d, r in fc.iterrows()])
@@ -170,7 +173,8 @@ def one_pass(ticks, number):
         time.sleep(args.sleep)
     print(f"Pass {number}: {caught + false_alarms} `act` flags, escalation followed for {caught}, "
           f"false alarms {false_alarms}", flush=True)
-    queue.emit("pass_finished", number=number, opened=opened, failed=failed, caught=caught, false_alarms=false_alarms)
+    queue.emit("pass_finished", number=number, opened=opened, failed=failed, caught=caught, false_alarms=false_alarms,
+               scored=scored, matched=matched)
 
 
 def next_ticks():
@@ -212,6 +216,8 @@ while True:
 
 queue.emit("run_finished", opened=opened, failed=failed)
 print(f"\n{opened} incidents queued, {failed} failed, {observability.TOKENS} Mistral tokens (budget {args.token_budget})")
+if scored:
+    print(f"Eval (escalation_correct): the proposed action matched what followed for {matched} of {scored} incidents")
 if args.fixture:
     print("SYNTHETIC data: these figures say nothing about real performance.")
 print("Nothing was executed. Review the queue: streamlit run app.py")
