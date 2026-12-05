@@ -160,6 +160,8 @@ STYLE = """<style>
 
 /* Queue (agent replay): rows are buttons, the open one is raised */
 .stApp .st-key-queue [data-testid^="stBaseButton-"] {justify-content:flex-start; text-align:left; padding:10px 14px}
+.stApp .st-key-queue [data-testid^="stBaseButton-"] > div {width:100%; justify-content:flex-start}
+.stApp .st-key-queue [data-testid^="stBaseButton-"] div {text-align:left}
 .stApp .st-key-queue [data-testid^="stBaseButton-"] p {font-size:13px; letter-spacing:0; text-transform:none;
   line-height:1.6}
 .stApp .st-key-queue [data-testid="stBaseButton-primary"], .stApp [data-testid="stSidebar"]
@@ -252,18 +254,26 @@ STYLE = """<style>
 .railnote p {display:flex; gap:8px; margin-top:6px}
 .railnote .ico {margin:.15em 0 0; font-size:12px}
 .stApp [data-testid="stSidebar"] button p {font-size:11px; letter-spacing:.06em; white-space:nowrap}
+/* A one-line button: icon and text are centred on each other and in the button, not set on a text baseline */
+.stApp [data-testid="stSidebar"] button p, .stApp [class*="st-key-approve-"] button p,
+.stApp [class*="st-key-focus-"] button p, .stApp [data-testid="stPopoverButton"] p,
+.stApp [class*="st-key-True-"] button p, .stApp [class*="st-key-False-"] button p,
+.stDialog [data-testid^="stBaseButton-"] p {display:flex; align-items:center; justify-content:center; line-height:1}
 .stApp [data-testid="stSidebar"] [data-testid^="stBaseButton-"] {min-height:36px; padding:0 10px}
 .stApp [data-testid="stSidebar"] [data-testid="stBaseButton-primary"]:not(:disabled) {background:var(--light);
   color:var(--ink); border-color:var(--light)}
-.st-key-replay-run [data-testid="stColumn"]:nth-child(1) button p::before {content:""; --i:var(--ico-play);
+.st-key-replay-run [data-testid="stColumn"]:nth-child(1) button p::before,
+.st-key-oncall-run [data-testid="stColumn"]:nth-child(1) button p::before {content:""; --i:var(--ico-play);
   margin-right:.5em}
-.st-key-replay-run [data-testid="stColumn"]:nth-child(2) button p::before {content:""; --i:var(--ico-square);
+.st-key-replay-run [data-testid="stColumn"]:nth-child(2) button p::before,
+.st-key-oncall-run [data-testid="stColumn"]:nth-child(2) button p::before {content:""; --i:var(--ico-square);
   margin-right:.5em}
 .st-key-demo-actions [data-testid="stColumn"]:nth-child(1) button p::before {content:""; --i:var(--ico-flask-conical);
   margin-right:.5em}
 .st-key-demo-actions [data-testid="stColumn"]:nth-child(2) button p::before {content:""; --i:var(--ico-rotate-ccw);
   margin-right:.5em}
-.st-key-replay-run [data-testid="stColumn"]:nth-child(2) button:not(:disabled) {border-color:rgba(255,107,99,.6);
+.st-key-replay-run [data-testid="stColumn"]:nth-child(2) button:not(:disabled),
+.st-key-oncall-run [data-testid="stColumn"]:nth-child(2) button:not(:disabled) {border-color:rgba(255,107,99,.6);
   color:var(--red-hi)}
 .st-key-demo-confirm {border:1px solid rgba(232,169,58,.45); background:rgba(232,169,58,.05);
   border-radius:var(--r-s); padding:8px 10px}
@@ -404,7 +414,7 @@ def status(title, rows, meter=None):
 
 
 def rail_note(lines):
-    """The foot of the sidebar: what this console is running on, and what it never does. Each line: (icon, text)."""
+    """The foot of the sidebar: what this console is running on. Each line: (icon, text)."""
     return block("".join(f"<p>{icon(i)}{escape(t)}</p>" for i, t in lines), "railnote")
 
 

@@ -29,7 +29,7 @@ AGENTS = {"run": "Run the agents on it", "force": "Run the agents even if it sta
           "none": "Only load the data"}
 AGENTS_HELP = ["One pass on the injected hour: an incident for `act` or a possible compromise",
                "The same pass, and the simulated network gets a recommendation at `ok` or `watch` too",
-               "No agent pass. On call still analyses an `act` network by itself"]
+               "No agent pass. A running On call live loop still analyses an `act` network by itself"]
 _LOCK = threading.Lock()  # one inject or reset at a time in this console process (all browser sessions)
 
 
@@ -107,6 +107,17 @@ def _locked(work, label):
         _LOCK.release()
 
 
+def _rebuild(work, label):
+    """`_locked`, with the on-call live loop stopped meanwhile: it reads the tables a rebuild replaces."""
+    looping = harness.loop_running()
+    harness.loop_stop()
+    try:
+        return _locked(work, label)
+    finally:
+        if looping:
+            harness.loop_start(False)
+
+
 @st.fragment(run_every=2)
 def _follow():
     """While the demo pass runs: stop the service once its pass is over (one pass is the demo; Start resumes)."""
@@ -181,7 +192,7 @@ def _dialog(c, loaded):
         st.session_state.pop("demo_agents_note", None)
         st.session_state.pop("demo_resumed", None)
         _stop_harness()
-        r = _locked(lambda: simulate.run_scenario(name, c=c), f"Injecting {name}, rebuilding, forecasting…")
+        r = _rebuild(lambda: simulate.run_scenario(name, c=c), f"Injecting {name}, rebuilding, forecasting…")
         if r:
             st.session_state["demo_result"] = r
             st.cache_data.clear()  # the on-call screen reads the new forecast at once
@@ -199,7 +210,7 @@ def _dialog(c, loaded):
         st.session_state.pop("demo_resumed", None)
         _stop_harness()
         st.session_state.pop("demo_run", None)
-        r = _locked(lambda: simulate.reset_scenarios(c=c), "Removing simulated lines, rebuilding…")
+        r = _rebuild(lambda: simulate.reset_scenarios(c=c), "Removing simulated lines, rebuilding…")
         if r:
             st.session_state.pop("demo_result", None)
             st.cache_data.clear()

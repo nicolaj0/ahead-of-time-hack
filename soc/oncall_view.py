@@ -56,7 +56,6 @@ STYLE = """<style>
   padding:10px 14px; font-size:15px; font-weight:500}
 .rec .small {font-size:13px; color:var(--muted)}
 .rec.none h2 {font-size:24px}
-.hint {font-size:13px; color:var(--muted) !important}
 [class*="st-key-card-alt-"]:has(button:disabled) {opacity:.55}
 [class*="st-key-card-alt-"] {background:#242424; border:1px solid var(--edge-2); border-radius:var(--r); padding:16px 18px 18px; gap:.6rem}
 .alt h3 {font-size:18px; margin-bottom:4px}
@@ -86,7 +85,6 @@ STYLE = """<style>
 .fact p {font-size:13px; line-height:1.45; color:var(--muted)}
 .calm {padding:34px 28px}
 .calm h1 {font-size:26px; margin-bottom:6px}
-.limits {font-size:12px; color:var(--faint) !important}
 
 @media (max-width:760px) {
   .banner {flex-wrap:wrap; padding:18px}
@@ -98,8 +96,6 @@ STYLE = """<style>
 }
 </style>"""
 
-LIMITS = ("Limits: one lab server, 28 days. We forecast the escalation of a campaign that has started, not when an "
-          "attack begins. Nothing is known beyond 6 hours.")
 
 
 def clock(seconds):
@@ -159,8 +155,9 @@ def no_recommendation(failure):
         "evidence below, then choose a response or escalate.</p>", "rec none")
 
 
-def nothing_runs():
-    return note("Nothing is executed: your decision is only recorded.", "hint")
+def waiting(text):
+    return block(f'<p class="eyebrow">{icon("timer")}No recommendation yet</p><h2>Waiting for the agents</h2>'
+                 f"<p>{escape(text)}</p><p>You can already choose a response or escalate.</p>", "rec none")
 
 
 def alternative(c, choice, name, side_effect, off):
@@ -299,7 +296,3 @@ def decided(c, verdict, d):
     comment = f' · "{d["comment"]}"' if d.get("comment") else ""
     failed = f" Not stored in ClickHouse: {d['store_error']}" if d.get("store_error") else ""
     return block(f"<p><b>{escape(c['net'])}</b> · {escape(verdict + comment + failed)}</p>")
-
-
-def limits():
-    return note(LIMITS, "limits")

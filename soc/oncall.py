@@ -1,18 +1,18 @@
 """The on-call screen: one network to decide on, the agents' recommendation, the other responses, then why.
-The figures are in soc/risk.py and the look in soc/oncall_view.py; this file runs the agents, draws and records."""
-import os
-import threading
+The figures are in soc/risk.py and the look in soc/oncall_view.py; this file draws and records. The agents run in the
+live loop (soc/agents/watch.py): while it is stopped, nothing is read from ClickHouse and no agent is asked."""
 import time
 
 import pandas as pd
 import streamlit as st
 
 from hack import agent
-from soc import console, observability, risk
+from soc import console, look, risk
 from soc import oncall_view as view
-from soc.agents import pipeline, queue, sources
+from soc.agents import harness, pipeline, queue, sources
 
-REFRESH = 15  # seconds between two reads of the live forecast
+REFRESH = harness.LOOP_INTERVAL  # seconds a read of the live forecast is shared for
+TICK = 5  # seconds between two redraws of the screen: a recommendation shows soon after the loop has it
 TITLE = "Ahead of Time"
 RESPONSES = ("block", "rate_limit", "monitor")
 NAMES = {"block": "Block", "rate_limit": "Rate limit", "monitor": "Monitor only", risk.ESCALATE: "Escalation"}
@@ -31,9 +31,9 @@ def _evidence():
 
 
 @st.cache_resource
-def _agents():
-    """Shared by every open session: one analysis at a time, and the failures, which are not retried by themselves."""
-    return {"lock": threading.Lock(), "failed": {}}
+def _last():
+    """The last board read while the live loop ran, and its decisions: what a paused screen shows."""
+    return {"snap": None, "done": {}}
 
 
 @st.cache_data(ttl=REFRESH, show_spinner=False)
@@ -47,47 +47,23 @@ def stored(run_id):
     return {} if console.FIXTURE else queue.stored_decisions(run_id)
 
 
-def decisions(run_id):
-    """{card id: decision}: soc_decisions when it can be read, then this console's own record on top."""
-    try:
-        out = dict(stored(run_id))
-    except Exception as e:
-        st.caption(f"Decisions in ClickHouse could not be read ({str(e)[:120]}): showing this console's record only.")
-        out = {}
-    return {**out, **queue.decisions()}
+def decisions(run_id, live):
+    """{card id: decision}: soc_decisions when it can be read, then this console's own record on top.
+    While paused, soc_decisions is not read: what was last read from it is used."""
+    if live:
+        try:
+            _last()["done"] = dict(stored(run_id))
+        except Exception as e:
+            st.caption(f"Decisions in ClickHouse could not be read ({str(e)[:120]}): showing this console's record only.")
+            _last()["done"] = {}
+    return {**_last()["done"], **queue.decisions()}
 
 
-def mock_asked():
-    """Mock agents only when asked for by name: a missing key is a failure here, not a silent stand-in."""
-    return os.getenv("MISTRAL_MOCK") == "1"
-
-
-def stored_incident(card_id):
-    """The agents' analysis kept for this card, unless it was made in the other mode (mock or Mistral)."""
-    incident = queue.oncall(card_id).get("incident")
-    return incident if incident and incident["mocked"] == mock_asked() else None
-
-
-def analysis(c, candidate):
-    """(incident, None) or (None, why the agents could not run). Asked once per card, then read from disk."""
-    state, key = _agents(), c["id"]
-    if (incident := stored_incident(key)) or key in state["failed"]:
-        return incident, state["failed"].get(key)
-    with st.spinner("The agents are reading the activity and the forecast…"), state["lock"]:
-        incident = stored_incident(key)
-        if not incident and key not in state["failed"]:
-            before = observability.TOKENS
-            try:
-                if agent.mocked() and not mock_asked():
-                    raise RuntimeError("MISTRAL_API_KEY is not set")
-                incident = risk.analyse(source(), candidate, pd.Timestamp(c["t"]))
-                queue.oncall_put(key, incident=incident)  # before any Streamlit call: a rerun must not lose it
-            except Exception as e:
-                state["failed"][key] = f"{type(e).__name__}: {str(e)[:200]}"
-            finally:
-                if used := observability.TOKENS - before:
-                    queue.add_spend(used)  # failed analyses spend tokens too
-    return incident, state["failed"].get(key)
+def board(live):
+    """The board: read now (shared and cached) while the live loop runs, else the last one read, or None."""
+    if live:
+        _last()["snap"] = snapshot()
+    return _last()["snap"]
 
 
 def decide(c, choice, comment, incident):
@@ -104,8 +80,8 @@ def decide(c, choice, comment, incident):
         except Exception as e:
             error = str(e)[:200]
     queue.decide(c["id"], approved, logged, comment, error, choice)
-    done = (f"Rejected and escalated: recorded for {c['net']}. Nothing was sent to anyone."
-            if choice == risk.ESCALATE else f"{NAMES[choice]} recorded for {c['net']}. Nothing was executed.")
+    done = (f"Rejected and escalated: recorded for {c['net']}."
+            if choice == risk.ESCALATE else f"{NAMES[choice]} recorded for {c['net']}.")
     st.session_state["oncall_notice"] = done + (" NOT stored in ClickHouse." if error else "")
 
 
@@ -130,13 +106,20 @@ def title(count):
 
 
 def announce(waiting):
-    """Toast the risks that arrived since the last refresh of this session, and keep them marked as new."""
+    """Toast the risks that arrived, and the recommendations that became ready, since the last refresh of this session.
+    New risks stay marked as new."""
     ids = {c["id"] for c in waiting}
     seen = st.session_state.get("oncall_seen")
     fresh = (st.session_state.get("oncall_fresh", set()) | (ids - seen if seen is not None else set())) & ids
     for c in waiting:
         if seen is not None and c["id"] not in seen:
             st.toast(f"New risk: {c['net']}" + (" (possible compromise)" if c["compromise"] else ""), duration="long")
+    ready = {c["id"] for c in waiting if risk.stored_incident(c["id"])}
+    known = st.session_state.get("oncall_ready")
+    for c in waiting:
+        if known is not None and c["id"] in ready - known:
+            st.toast(f"Recommendation ready: {c['net']}", duration="long")
+    st.session_state["oncall_ready"] = ready | (known or set())
     st.session_state["oncall_seen"], st.session_state["oncall_fresh"] = ids, fresh
     return fresh
 
@@ -146,22 +129,41 @@ def first_seen(card_id):
     return queue.oncall(card_id).get("since") or queue.oncall_put(card_id, since=time.time())["since"]
 
 
-def decision(c, candidate):
+def no_answer(c, failure, live):
+    """In place of the recommendation: why there is none (yet)."""
+    if failure:
+        st.html(view.no_recommendation(failure))
+        if st.button("Retry the agents", key=f"retry-{c['id']}", disabled=not live,
+                     help=None if live else "Start the live loop first"):
+            queue.oncall_put(c["id"], failed=None)
+            st.rerun(scope="fragment")
+        return
+    status = harness.loop_status()
+    if not live:
+        text = "The live loop is paused, so the agents are not asked. Start it to analyse this network."
+    elif held := status.get("held", {}).get(c["id"]):
+        text = f"The live loop is holding this network back: {held}."
+    elif (status.get("analysing") or {}).get("id") == c["id"]:
+        text = "The agents are reading the activity and the forecast…"
+    elif status.get("error"):
+        text = f"The live loop cannot read the data: {status['error']}"
+    else:
+        text = "Queued: the live loop analyses one network at a time, the most severe first."
+    st.html(view.waiting(text))
+
+
+def decision(c, live):
     """The light half of the panel: the recommendation on the left, the other responses on the right."""
     left, right = st.columns([2.9, 1.2], gap="medium")
     with left:
         with st.container(key="rec"):
-            incident, failure = analysis(c, candidate)
+            incident = risk.stored_incident(c["id"])
             if incident:
                 st.html(view.recommendation(c, incident, f"{VERB[incident['action']]} {c['net']}"))
                 choose(APPROVE[incident["action"]], c, incident["action"], incident, f"approve-{c['id']}",
                        type="primary")
             else:
-                st.html(view.no_recommendation(failure))
-                if st.button("Retry the agents", key=f"retry-{c['id']}"):
-                    _agents()["failed"].pop(c["id"], None)
-                    st.rerun(scope="fragment")
-        st.html(view.nothing_runs())
+                no_answer(c, risk.failure(c["id"]), live)
     with right:
         st.html(view.eyebrow("Or choose another response" if incident else "Choose a response"))
         others = [r for r in RESPONSES if not incident or r != incident["action"]]
@@ -181,7 +183,7 @@ def others_waiting(waiting, focus, fresh, more):
         with st.container(key=f"row-new-{i}" if c["id"] in fresh else f"row-{i}"):  # new: swept once (look.py)
             text, button = st.columns([6, 1], vertical_alignment="center")
             with text:
-                st.html(view.row(c, stored_incident(c["id"]), c["id"] in fresh))
+                st.html(view.row(c, risk.stored_incident(c["id"]), c["id"] in fresh))
             if button.button("Review", key=f"focus-{c['id']}", width="stretch"):
                 st.session_state["oncall_focus"] = c["id"]
                 st.rerun(scope="fragment")
@@ -219,21 +221,48 @@ def panels(c, scoreboard):
     return run
 
 
-def screen():
+def sidebar():
+    """Two buttons: start the live loop, or stop it."""
+    with st.sidebar:
+        running, run = harness.loop_running(), harness.loop_current()
+        st.html(look.section("Live loop", "radar"))
+        with st.container(key="oncall-run"):  # one of the two is always off: the other carries the weight
+            c1, c2 = st.columns([3, 2])
+            if c1.button("Start", key="loop-start", type="primary", disabled=running, width="stretch"):
+                harness.loop_start(console.FIXTURE)
+                st.rerun()
+            if c2.button("Stop", key="loop-stop", disabled=not running, width="stretch"):
+                harness.loop_stop()
+                st.rerun()
+        if run and not running and not run.get("stopped"):
+            st.error(f"The live loop ended by itself:\n\n{harness.log_tail(3, 'oncall.log')}")
+
+
+def screen(was_live):
+    live = harness.loop_running()
+    if live != was_live:
+        st.rerun()  # full rerun: updates the buttons and the rail
     st.html(view.STYLE)
     if "oncall_notice" in st.session_state:
         st.toast(st.session_state.pop("oncall_notice"))
     try:
-        snap = snapshot()
+        snap = board(live)
     except (Exception, SystemExit) as e:
         title(0)
         st.html(view.unreadable(f"{type(e).__name__}: {str(e)[:200]}"))
         return
-    done = decisions(snap["run_id"])
+    if snap is None:
+        title(0)
+        st.html(view.calm("The live loop is paused", "Nothing has been read yet, so this is not an all-clear. "
+                          "Start the loop in the sidebar to read the forecast."))
+        return
+    done = decisions(snap["run_id"], live)
     waiting = [c for c in snap["cards"] if c["id"] not in done]
     decided = [c for c in snap["cards"] if c["id"] in done]
     badge = [f"Forecast of {snap['at']:%Y-%m-%d %H:%M}"]
-    if mock_asked():
+    if not live:
+        badge.insert(0, "LIVE LOOP PAUSED")
+    if risk.mock_asked():
         badge.insert(0, "mock agents")
     if console.FIXTURE:
         badge.insert(0, "SYNTHETIC DATA")
@@ -249,24 +278,18 @@ def screen():
         for c in waiting:
             first_seen(c["id"])
         others_waiting(waiting, focus, fresh, snap["more"])
-        def decide_here():
-            with body.container(key="hero-body"):
-                decision(focus, snap["candidates"][focus["id"]])
-
-        pending = not stored_incident(focus["id"]) and focus["id"] not in _agents()["failed"]
-        if not pending:
-            decide_here()
+        with body.container(key="hero-body"):
+            decision(focus, live)
         run = panels(focus, snap["scoreboard"])
-        if pending:
-            decide_here()  # after the panels, so the evidence shows while the agents work
-        if incident := stored_incident(focus["id"]):
+        if incident := risk.stored_incident(focus["id"]):
             run.html(view.this_run(incident, console.trace_url(incident["trace_id"])))
     elif decided:
         st.html(view.calm("Nothing waiting for you", f"{risk.count(len(decided), 'network')} at risk "
                           f"{'has' if len(decided) == 1 else 'have'} a decision."))
     else:
         st.html(view.calm("No network needs a decision" if snap["watch"] else "No network at risk in the next 6 hours",
-                          "This page updates by itself."))
+                          "This page updates by itself." if live else
+                          "As of the last read: the live loop is paused, so this page does not update."))
     if snap["watch"]:
         n = len(snap["watch"])
         with st.expander(f"{risk.count(n, 'network')} to watch: only the worst case is over the threshold. "
@@ -276,4 +299,3 @@ def screen():
         with st.expander(f"Decided ({len(decided)})"):
             for c in decided:
                 st.html(view.decided(c, verdict(done[c["id"]]), done[c["id"]]))
-    st.html(view.limits())
