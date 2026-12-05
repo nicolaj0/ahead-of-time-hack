@@ -83,7 +83,10 @@ def chat(messages, tools=None, tool_choice=None, json_mode=True, usage=None, max
     if effort:  # reasoning tokens are most of the bill
         kwargs["reasoning_effort"] = effort
     cached = _cache_path(kwargs)
-    if cached and cached.exists():
+    saved = json.loads(cached.read_text(encoding="utf-8")) if cached and cached.exists() else None
+    if saved and saved.get("cut_off"):  # this exact request hit its cap before: don't pay for it again
+        raise RuntimeError(saved["cut_off"])
+    if saved:
         if usage is not None:
             usage.append({"input": 0, "output": 0, "cost_usd": 0.0, "cached": True})
         try:
@@ -91,12 +94,15 @@ def chat(messages, tools=None, tool_choice=None, json_mode=True, usage=None, max
                                                    usage_details={"input": 0, "output": 0})
         except Exception:
             pass
-        return _message(json.loads(cached.read_text(encoding="utf-8")))
+        return _message(saved)
     r = Mistral(api_key=os.environ["MISTRAL_API_KEY"]).chat.complete(**kwargs)
     truncated = getattr(r.choices[0], "finish_reason", None) in ("length", "model_length")
-    if cached and not truncated:
+    reply = r.choices[0].message.model_dump(mode="json", exclude_none=True)
+    error = (f"reply cut off at max_tokens={max_tokens} ({r.usage.completion_tokens} output tokens)"
+             if truncated else None)
+    if cached:
         cached.parent.mkdir(parents=True, exist_ok=True)
-        cached.write_text(json.dumps(r.choices[0].message.model_dump(mode="json", exclude_none=True)), encoding="utf-8")
+        cached.write_text(json.dumps({"cut_off": error} if truncated else reply), encoding="utf-8")
     tokens = {"input": r.usage.prompt_tokens, "output": r.usage.completion_tokens}
     global TOKENS
     TOKENS += tokens["input"] + tokens["output"]
@@ -108,7 +114,11 @@ def chat(messages, tools=None, tool_choice=None, json_mode=True, usage=None, max
     except Exception:
         pass
     if truncated:  # a cut-off answer must never pass for a decision
-        raise RuntimeError(f"reply cut off at max_tokens={max_tokens} ({tokens['output']} output tokens)")
+        try:  # keep what was written, so the trace shows why
+            get_client().update_current_generation(output=reply, level="ERROR", status_message=error)
+        except Exception:
+            pass
+        raise RuntimeError(error)
     return r.choices[0].message
 
 

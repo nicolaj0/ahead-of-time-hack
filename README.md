@@ -70,7 +70,7 @@ A budget may cut the work, never the visibility: what is not analysed is listed 
 | Triage | P1 possible compromise (accepted login after failures): always analysed. P2 forecast escalation. P3 over `SOC_MAX_FORECASTS` (50) per hour: listed |
 | Tokens | `SOC_TOKEN_BUDGET` per 24 h, `SOC_P1_RESERVE` (20%) kept for P1 |
 | Context per call | tool result 750, case file 400, critic and drafter 2000 (estimated tokens); evidence fields never trimmed |
-| Reply | orchestrator and critic 2000, drafter 1500 (reasoning included); a cut-off reply is an error |
+| Reply | 6000 per call as a safety stop (reasoning included); a cut-off reply is an error and is not paid for twice |
 | Memory | case file: last 3 incidents of the network with the analyst's decisions |
 
 Recommended for the data side: a TTL on `ssh_events` (e.g. 30 days), hourly `series` kept longer.

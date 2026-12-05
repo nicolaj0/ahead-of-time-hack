@@ -8,8 +8,9 @@ import re
 
 # input, in estimated tokens, per payload
 BUDGET = {"tool_result": 750, "case_file": 400, "critic": 2000, "drafter": 2000}
-# output cap per reply. Reasoning counts against it: a low-effort critic reply measured 740 tokens.
-MAX_OUTPUT = {"orchestrator": 2000, "critic": 2000, "drafter": 1500}
+# output cap per reply: a safety stop against runaway replies, not a target. Reasoning counts against it and varies a
+# lot at low effort (real runs: ~950 to over 2000 tokens; caps of 1500 and 2000 cut real answers off).
+MAX_OUTPUT = {"orchestrator": 6000, "critic": 6000, "drafter": 6000}
 PROTECTED = {"accepted_logins", "break_in_attempts", "attacks", "attacks_last_6h", "forecast_per_hour", "priority",
              "signal", "action", "case_file"}
 
