@@ -144,17 +144,33 @@ def no_answer(c, failure, live):
             st.rerun(scope="fragment")
         return
     status = harness.loop_status()
+    if live and (status.get("analysing") or {}).get("id") == c["id"]:
+        st.fragment(at_work, run_every=1)(c["id"])
+        return
     if not live:
         text = "The live loop is paused, so the agents are not asked. Start it to analyse this network."
     elif held := status.get("held", {}).get(c["id"]):
         text = f"The live loop is holding this network back: {held}."
-    elif (status.get("analysing") or {}).get("id") == c["id"]:
-        text = "The agents are reading the activity and the forecast…"
     elif status.get("error"):
         text = f"The live loop cannot read the data: {status['error']}"
     else:
         text = "Queued: the live loop analyses one network at a time, the most severe first."
     st.html(view.waiting(text))
+
+
+def at_work(card_id):
+    """The agents' trace on this network, redrawn every second without redrawing the screen around it."""
+    analysing = harness.loop_status().get("analysing") or {}
+    if analysing.get("id") != card_id:
+        st.rerun()  # the agents are done, or the loop stopped: show what came of it at once
+    st.html(view.agent_trace(analysing, time.time()))
+
+
+def feed():
+    """What the live loop is doing, or did before it was stopped."""
+    if trace := harness.loop_trace():
+        st.html(look.section("Agent activity", "brain"))
+        st.html(view.activity(trace, harness.loop_running()))
 
 
 def decision(c, live):
@@ -242,6 +258,7 @@ def sidebar():
                 st.rerun()
         if run and not running and not run.get("stopped"):
             st.error(f"The live loop ended by itself:\n\n{harness.log_tail(3, 'oncall.log')}")
+        st.fragment(feed, run_every=2 if running else None)()
 
 
 def screen(was_live):

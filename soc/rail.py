@@ -55,7 +55,9 @@ def rows():
     if at_work:
         out.append(("live", "Agent", f"{at_work[0]} · {at_work[1]}", "The agent at work in the replay, and its network"))
     elif analysing:
-        out.append(("live", "Agent", f"on call · {analysing['net']}", "The network the live loop is analysing"))
+        agent = list(analysing.get("running") or {})[-1:]
+        out.append(("live", "Agent", " · ".join(["on call", *agent, analysing["net"]]),
+                    "The agent at work in the live loop, and its network"))
     else:
         out.append(("off", "Agent", "idle", "No agent is working"))
     pending = len(queue.pending())

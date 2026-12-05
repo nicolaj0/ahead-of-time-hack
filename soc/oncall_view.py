@@ -8,6 +8,7 @@ import altair as alt
 import pandas as pd
 
 from soc import risk
+from soc.agents import pipeline
 from soc.look import (CHART, block, chip, eyebrow, icon, label, note, pill, script, top,  # noqa: F401
                       watch)  # some of these are for soc/oncall.py
 
@@ -45,7 +46,7 @@ STYLE = """<style>
 .st-key-hero-body [data-testid="stLayoutWrapper"]:has(> .st-key-rec) {flex:1; display:flex; flex-direction:column}
 .st-key-rec {flex:1; background:#2a2a2a; border:1px solid rgba(255,255,255,.4); border-radius:var(--r);
   padding:22px 24px 24px; gap:1rem}
-.st-key-rec:has([data-testid="stSpinner"]) {animation:working 1.6s ease-in-out infinite}
+.st-key-rec:has([data-testid="stSpinner"]), .st-key-rec:has(.rec.trace) {animation:working 1.6s ease-in-out infinite}
 @keyframes working {50% {border-color:rgba(232,169,58,.7)}}
 .st-key-rec > :last-child {margin-top:auto}
 .st-key-rec .aot .eyebrow {color:var(--amber)}
@@ -56,6 +57,18 @@ STYLE = """<style>
   padding:10px 14px; font-size:15px; font-weight:500}
 .rec .small {font-size:13px; color:var(--muted)}
 .rec.none h2 {font-size:24px}
+.rec.trace ol {list-style:none; margin:12px 0; padding:0}
+.rec.trace li {display:flex; gap:12px; margin:0; padding:7px 0; border-top:1px solid var(--edge); font-size:14px;
+  color:var(--dim)}
+.rec.trace li b {flex:0 0 96px; font-family:var(--mono); font-size:11px; font-weight:600; letter-spacing:.07em;
+  text-transform:uppercase; color:var(--muted); padding-top:2px}
+.rec.trace li span {min-width:0; overflow-wrap:anywhere}
+.feed {display:flex; flex-direction:column; gap:6px}
+.feed div {display:flex; gap:8px; font-size:12px; line-height:1.4; color:var(--dim)}
+.feed time {flex:none; font-family:var(--mono); font-size:10px; color:var(--faint); padding-top:2px}
+.feed span {min-width:0; overflow-wrap:anywhere}
+.feed .failed span, .feed .error span {color:var(--red-hi)}
+.feed.past {opacity:.6}
 [class*="st-key-card-alt-"]:has(button:disabled) {opacity:.55}
 [class*="st-key-card-alt-"] {background:#242424; border:1px solid var(--edge-2); border-radius:var(--r); padding:16px 18px 18px; gap:.6rem}
 .alt h3 {font-size:18px; margin-bottom:4px}
@@ -158,6 +171,36 @@ def no_recommendation(failure):
 def waiting(text):
     return block(f'<p class="eyebrow">{icon("timer")}No recommendation yet</p><h2>Waiting for the agents</h2>'
                  f"<p>{escape(text)}</p><p>You can already choose a response or escalate.</p>", "rec none")
+
+
+def agent_trace(analysing, now):
+    """In place of the recommendation while the agents work on this network: who is at work, and what is in."""
+    done = {s["agent"]: s for s in analysing["steps"]}
+    running = analysing["running"]  # {agent: since}, in the order they began
+    pills = " → ".join(
+        pill(f"{a} ✓ {done[a]['seconds']:.1f} s") if a in done else
+        pill(f"{a} · {max(0, now - running[a]):.0f} s", "warn live") if a in running else pill(a, "quiet")
+        for a in pipeline.AGENTS)
+    results = "".join(f"<li><b>{escape(s['agent'])}</b><span>{escape(s['result'])}</span></li>"
+                      for s in analysing["steps"])
+    current = list(running)[-1] if running else None
+    doing = f'<li><b>{escape(current)}</b><span class="shimmer">Working…</span></li>' if current else ""
+    return block(
+        f'<p class="eyebrow">{icon("brain")}Agents at work · {max(0, now - analysing["started"]):.0f} s</p>'
+        f'<h2>Analysing {escape(analysing["net"])}</h2><div class="steps">{pills}</div><ol>{results}{doing}</ol>'
+        "<p>You can already choose a response or escalate.</p>", "rec none trace")
+
+
+def activity(trace, live, shown=8):
+    """The trace of the live loop, newest first. A "begin" is listed only while it is the latest thing that happened."""
+    entries = [e for i, e in enumerate(trace) if e["kind"] != "begin" or (live and i == len(trace) - 1)]
+    lines = ""
+    for e in reversed(entries[-shown:]):
+        times = f" (x{e['count']})" if e.get("count") else ""
+        shimmer = ' class="shimmer"' if e["kind"] == "begin" else ""
+        lines += (f'<div class="{escape(e["kind"])}"><time>{time.strftime("%H:%M:%S", time.localtime(e["at"]))}</time>'
+                  f'<span{shimmer}>{escape(e["text"] + times)}</span></div>')
+    return block(lines, "feed" if live else "feed past")
 
 
 def alternative(c, choice, name, side_effect, off):

@@ -11,13 +11,12 @@ from langfuse import get_client
 
 from hack import agent
 from soc import look
-from soc.agents import harness, queue, sources
+from soc.agents import harness, pipeline, queue, sources
 
 FIXTURE = os.getenv("SOC_FIXTURE") == "1"  # offline tests only: synthetic data instead of ClickHouse
 DEMO_START = pd.Timestamp("2018-01-03 03:00")  # a stretch of the log with campaigns escalating
 URGENT = ("token budget reached", "agents paused after repeated failures", "agents failed")
-AGENTS = ("data", "forecast", "orchestrator", "critic", "drafter")
-LABEL = {"monitor": "MONITOR", "rate_limit": "RATE LIMIT", "block": "BLOCK"}
+AGENTS, LABEL = pipeline.AGENTS, pipeline.LABEL
 
 
 def when(stamp):
@@ -316,16 +315,7 @@ def triage():
 
 def result_of(step):
     """One agent step as one short line."""
-    o = step["output"]
-    if step["agent"] == "data":
-        return f"{o['attacks']:,} attacks in 24 h, {o['accepted_logins']} accepted logins"
-    if step["agent"] == "forecast":
-        return f"next 6 h: median {o['next_6h_median']:,.0f}, q90 {o['next_6h_q90']:,.0f}" if "next_6h_median" in o else "no forecast"
-    if step["agent"] == "orchestrator":
-        return f"proposes {LABEL[o['action']]}"
-    if step["agent"] == "critic":
-        return f"{'lowers to' if o['downgraded'] else 'keeps'} {LABEL[o['action']]}"
-    return o.get("headline", "ticket written")
+    return pipeline.summary(step["agent"], step["output"])
 
 
 def activity():
